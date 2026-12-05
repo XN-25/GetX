@@ -1,0 +1,236 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ───── Theme variables ─────
+   Colors are stored as space-separated RGB channels so Tailwind tokens can
+   apply opacity: rgb(var(--surface) / <alpha-value>). */
+
+/* Dark (default — the original GetX look, unchanged) */
+:root,
+[data-theme='dark'] {
+  --canvas: 0 0 0;                 /* app background            */
+  --surface: 22 22 24;             /* cards            #161618  */
+  --surface-elevated: 28 28 30;    /* toasts, rows     #1C1C1E  */
+  --surface-inset: 14 14 16;       /* inset tiles      #0E0E10  */
+  --surface-chip: 24 24 27;        /* icon chips       #18181B  */
+  --overlay: 255 255 255;          /* white overlays on dark    */
+  --ink: 255 255 255;              /* primary text              */
+  --muted: 142 142 147;            /* #8E8E93                   */
+  --accent: 10 132 255;            /* #0A84FF                   */
+  --success: 48 209 88;            /* #30D158                   */
+  --warning: 255 159 10;           /* #FF9F0A                   */
+  --danger-bg: 26 19 21;           /* error toast      #1A1315  */
+  --danger-accent: 255 105 120;    /* error text/borders (readable on dark) */
+  --icon-fallback: 39 39 42;       /* #27272A                   */
+  --ai-bg: 99 102 241;             /* indigo-500                */
+  --ai-line: 129 140 248;          /* indigo-400                */
+  --ai-ink: 165 180 252;           /* indigo-300                */
+  --ai-ink-strong: 199 210 254;    /* indigo-200                */
+  --titlebar-bg: 10 10 12;         /* #0A0A0C                   */
+  --sidebar-bg: 18 18 20;          /* #121214                   */
+  --card-raised: rgba(20, 20, 22, 0.8);
+  --card-row: rgba(20, 20, 22, 0.75);
+  --card-ghost: rgba(20, 20, 22, 0.5);
+  --pack-card-gradient: linear-gradient(180deg, #1B1B1E 0%, #141416 100%);
+  --pack-card-gradient-sm: linear-gradient(180deg, #1B1B1E 0%, #151517 100%);
+  --pack-row-bg: rgba(0, 0, 0, 0.3);
+  --pack-glow-opacity: 1;
+  --hairline-top: rgba(255, 255, 255, 0.08);
+  --hairline-top-soft: rgba(255, 255, 255, 0.06);
+  --scrollbar-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Light — soft off-white canvas, white cards, hairline borders */
+[data-theme='light'] {
+  --canvas: 245 245 247;           /* #F5F5F7                   */
+  --surface: 255 255 255;          /* white cards               */
+  --surface-elevated: 255 255 255;
+  --surface-inset: 240 240 244;
+  --surface-chip: 232 232 236;
+  --overlay: 0 0 0;                /* black overlays on light   */
+  --ink: 29 29 31;                 /* #1D1D1F                   */
+  --muted: 110 110 115;            /* #6E6E73                   */
+  --accent: 0 113 227;             /* #0071E3                   */
+  --success: 22 128 57;
+  --warning: 170 90 0;
+  --danger-bg: 254 241 242;
+  --danger-accent: 202 32 48;      /* readable red on light */
+  --icon-fallback: 228 228 233;
+  --ai-bg: 124 58 237;             /* violet-600 tint            */
+  --ai-line: 124 58 237;           /* stronger tint at border    */
+  --ai-ink: 91 33 182;             /* dark violet text #5B21B6   */
+  --ai-ink-strong: 76 29 149;      /* deep violet text #4C1D95   */
+  --titlebar-bg: 245 245 247;
+  --sidebar-bg: 251 251 253;
+  --card-raised: rgba(255, 255, 255, 0.9);
+  --card-row: rgba(255, 255, 255, 0.85);
+  --card-ghost: rgba(255, 255, 255, 0.65);
+  --pack-card-gradient: linear-gradient(180deg, #FFFFFF 0%, #FAFAFC 100%);
+  --pack-card-gradient-sm: linear-gradient(180deg, #FFFFFF 0%, #FAFAFC 100%);
+  --pack-row-bg: rgba(0, 0, 0, 0.04);
+  --pack-glow-opacity: 0.4;
+  --hairline-top: rgba(255, 255, 255, 0.7);
+  --hairline-top-soft: rgba(255, 255, 255, 0.6);
+  --scrollbar-color: rgba(0, 0, 0, 0.18);
+}
+
+/* System follows Windows and updates live */
+@media (prefers-color-scheme: light) {
+  [data-theme='system'] {
+    --canvas: 245 245 247;
+    --surface: 255 255 255;
+    --surface-elevated: 255 255 255;
+    --surface-inset: 240 240 244;
+    --surface-chip: 232 232 236;
+    --overlay: 0 0 0;
+    --ink: 29 29 31;
+    --muted: 110 110 115;
+    --accent: 0 113 227;
+    --success: 22 128 57;
+    --warning: 170 90 0;
+    --danger-bg: 254 241 242;
+    --danger-accent: 202 32 48;
+    --icon-fallback: 228 228 233;
+    --ai-bg: 124 58 237;             /* violet-600 tint            */
+    --ai-line: 124 58 237;           /* stronger tint at border    */
+    --ai-ink: 91 33 182;             /* dark violet text #5B21B6   */
+    --ai-ink-strong: 76 29 149;      /* deep violet text #4C1D95   */
+    --titlebar-bg: 245 245 247;
+    --sidebar-bg: 251 251 253;
+    --card-raised: rgba(255, 255, 255, 0.9);
+    --card-row: rgba(255, 255, 255, 0.85);
+    --card-ghost: rgba(255, 255, 255, 0.65);
+    --pack-card-gradient: linear-gradient(180deg, #FFFFFF 0%, #FAFAFC 100%);
+    --pack-card-gradient-sm: linear-gradient(180deg, #FFFFFF 0%, #FAFAFC 100%);
+    --pack-row-bg: rgba(0, 0, 0, 0.04);
+    --pack-glow-opacity: 0.4;
+    --hairline-top: rgba(255, 255, 255, 0.7);
+    --hairline-top-soft: rgba(255, 255, 255, 0.6);
+    --scrollbar-color: rgba(0, 0, 0, 0.18);
+  }
+}
+
+/* ───── Base reset ───── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: rgb(var(--canvas));
+  color: rgb(var(--ink));
+  font-family: -apple-system, 'SF Pro Display', 'Segoe UI Variable Display',
+    'Segoe UI', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* ───── Scrollbar ───── */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-color);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-color);
+}
+
+/* ───── Frosted glass utility ───── */
+.glass {
+  background: rgba(20, 20, 22, 0.72);
+  backdrop-filter: blur(40px) saturate(1.8);
+  -webkit-backdrop-filter: blur(40px) saturate(1.8);
+}
+
+[data-theme='light'] .glass {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+@media (prefers-color-scheme: light) {
+  [data-theme='system'] .glass {
+    background: rgba(255, 255, 255, 0.72);
+  }
+}
+
+/* ───── Thin border utility ───── */
+.border-hairline {
+  border: 1px solid rgb(var(--overlay) / 0.08);
+}
+
+/* ───── Global keyboard focus ring ─────
+   One app-wide rule so every interactive element shows a visible ring when
+   navigated to with the keyboard. `!important` overrides the various
+   `focus:outline-none` utility classes used on inputs. Mouse clicks do not
+   trigger :focus-visible, so pointer users see no change. */
+*:focus-visible {
+  outline: 2px solid rgb(var(--accent) / 0.85) !important;
+  outline-offset: 2px;
+}
+
+/* ───── Spinning animation for install ───── */
+@keyframes spin-cw {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.animate-spin-cw {
+  animation: spin-cw 0.8s linear infinite;
+}
+
+/* ───── Fade-in animation ───── */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fade-in {
+  animation: fade-in 0.35s ease both;
+}
+
+/* ───── Hide scrollbars for horizontal rows ───── */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* ───── Scroll performance utilities ───── */
+.scroll-container {
+  contain: layout paint;
+  overscroll-behavior: contain;
+}
+
+.cv-row {
+  contain: layout style paint;
+}
+
+/* ───── Smooth hover elevation ───── */
+.hover-elevate {
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+.hover-elevate:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+}

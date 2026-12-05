@@ -1,0 +1,346 @@
+use crate::catalog::find_app;
+use crate::commands::portable::find_exe_in_dir;
+use crate::state::{no_window_std_cmd, no_window_tokio_cmd, portable_app_dir};
+use std::path::{Path, PathBuf};
+use winreg::enums::*;
+use winreg::RegKey;
+
+/// Launches an installed application by catalog `app_id` or optional WinGet metadata.
+/// Searches: 1) Portable AppHub folder, 2) Windows Registry App Paths, 3) Start Menu shortcuts.
+#[tauri::command]
+pub async fn open_app(
+    app_id: String,
+    winget_id: Option<String>,
+    launch_exe: Option<String>,
+    name: Option<String>,
+) -> Result<(), String> {
+    let catalog_app = find_app(&app_id).ok();
+
+    let resolved_name = catalog_app
+        .map(|a| a.name.clone())
+        .or(name)
+        .or_else(|| {
+            winget_id
+                .as_deref()
+                .and_then(|id| id.split('.').last().map(|s| s.to_string()))
+        })
+        .unwrap_or_else(|| app_id.clone());
+
+    let resolved_launch_exe = catalog_app
+        .map(|a| a.launch_exe.clone())
+        .or(launch_exe)
+        .unwrap_or_else(|| format!("{resolved_name}.exe"));
+
+    let portable_exe = catalog_app
+        .and_then(|a| a.executable_name.as_deref())
+        .unwrap_or(&resolved_launch_exe);
+
+    // 1. Check portable installation directory
+    if let Ok(portable_dir) = portable_app_dir(&app_id) {
+        if let Some(exe_path) = find_exe_in_dir(&portable_dir, portable_exe, 2) {
+            return spawn_detached(&exe_path);
+        }
+    }
+
+    // 2. Check Windows Registry App Paths
+    if let Some(reg_path) = find_in_app_paths(&resolved_launch_exe) {
+        return spawn_detached(&reg_path);
+    }
+
+    // 3. Check Start Menu shortcuts (.lnk) or executables
+    if let Some(menu_item) = find_in_start_menu(&resolved_name, &resolved_launch_exe) {
+        return spawn_detached(&menu_item);
+    }
+
+    Err(format!(
+        "Could not locate executable '{}' for {}",
+        resolved_launch_exe, resolved_name
+    ))
+}
+
+/// Extracts and caches the native Windows `.exe` icon for an installed app as a PNG data URI.
+#[tauri::command]
+pub async fn get_installed_app_icon(
+    app_id: String,
+    winget_id: Option<String>,
+    launch_exe: Option<String>,
+) -> Result<Option<String>, String> {
+    let icons_dir = icons_cache_dir()?;
+    let safe_id: String = app_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let cached_png = icons_dir.join(format!("{safe_id}.png"));
+
+    if cached_png.is_file() {
+        if let Ok(bytes) = tokio::fs::read(&cached_png).await {
+            if !bytes.is_empty() {
+                return Ok(Some(format!("data:image/png;base64,{}", encode_base64(&bytes))));
+            }
+        }
+    }
+
+    let catalog_app = find_app(&app_id).ok();
+    let resolved_name = catalog_app
+        .map(|a| a.name.clone())
+        .or_else(|| {
+            winget_id
+                .as_deref()
+                .and_then(|id| id.split('.').last().map(|s| s.to_string()))
+        })
+        .unwrap_or_else(|| app_id.clone());
+
+    let resolved_launch_exe = catalog_app
+        .map(|a| a.launch_exe.clone())
+        .or(launch_exe)
+        .unwrap_or_else(|| format!("{resolved_name}.exe"));
+
+    let portable_exe = catalog_app
+        .and_then(|a| a.executable_name.as_deref())
+        .unwrap_or(&resolved_launch_exe);
+
+    let mut target_exe: Option<PathBuf> = None;
+
+    // 1. Portable folder
+    if let Ok(portable_dir) = portable_app_dir(&app_id) {
+        target_exe = find_exe_in_dir(&portable_dir, portable_exe, 2);
+    }
+
+    // 2. Registry App Paths
+    if target_exe.is_none() {
+        target_exe = find_in_app_paths(&resolved_launch_exe);
+    }
+
+    // 3. Start Menu (.exe or .lnk resolved via WScript.Shell)
+    if target_exe.is_none() {
+        if let Some(menu_item) = find_in_start_menu(&resolved_name, &resolved_launch_exe) {
+            let is_lnk = menu_item
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false);
+            if is_lnk {
+                target_exe = resolve_lnk_target(&menu_item).await;
+            } else {
+                target_exe = Some(menu_item);
+            }
+        }
+    }
+
+    let Some(exe_path) = target_exe else {
+        return Ok(None);
+    };
+
+    tokio::fs::create_dir_all(&icons_dir)
+        .await
+        .map_err(|e| format!("Failed to create icons cache dir: {e}"))?;
+
+    let escape_ps = |s: &str| s.replace('\'', "''");
+    let script = format!(
+        "Add-Type -AssemblyName System.Drawing; \
+         $icon = [System.Drawing.Icon]::ExtractAssociatedIcon('{}'); \
+         if ($icon) {{ \
+           $bmp = $icon.ToBitmap(); \
+           $bmp.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png); \
+           $bmp.Dispose(); \
+           $icon.Dispose() \
+         }}",
+        escape_ps(&exe_path.to_string_lossy()),
+        escape_ps(&cached_png.to_string_lossy())
+    );
+
+    // Icons are decorative: on timeout or failure just fall back to the
+    // letter avatar instead of surfacing an error.
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        no_window_tokio_cmd("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) => output,
+        _ => return Ok(None),
+    };
+
+    if !output.status.success() || !cached_png.is_file() {
+        return Ok(None);
+    }
+
+    let bytes = tokio::fs::read(&cached_png)
+        .await
+        .map_err(|e| format!("Failed to read cached icon: {e}"))?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(format!(
+        "data:image/png;base64,{}",
+        encode_base64(&bytes)
+    )))
+}
+
+fn icons_cache_dir() -> Result<PathBuf, String> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| "LOCALAPPDATA environment variable is not set".to_string())?;
+    Ok(PathBuf::from(local_app_data).join("GetX").join("icons"))
+}
+
+async fn resolve_lnk_target(lnk_path: &Path) -> Option<PathBuf> {
+    let escaped = lnk_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ws = New-Object -ComObject WScript.Shell; \
+         $sc = $ws.CreateShortcut('{escaped}'); \
+         Write-Output $sc.TargetPath"
+    );
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        no_window_tokio_cmd("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) if output.status.success() => output,
+        _ => return None,
+    };
+    let target = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if target.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(target);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(TABLE[(triple >> 18) & 0x3F] as char);
+        out.push(TABLE[(triple >> 12) & 0x3F] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(triple >> 6) & 0x3F] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[triple & 0x3F] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn spawn_detached(path: &Path) -> Result<(), String> {
+    let is_lnk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("lnk"))
+        .unwrap_or(false);
+
+    if is_lnk {
+        no_window_std_cmd("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("Failed to open shortcut {}: {e}", path.display()))?;
+        return Ok(());
+    }
+
+    let mut cmd = std::process::Command::new(path);
+    if let Some(parent) = path.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to launch {}: {e}", path.display()))?;
+    Ok(())
+}
+
+fn find_in_app_paths(launch_exe: &str) -> Option<PathBuf> {
+    let subkey_paths = [
+        format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{launch_exe}"),
+        format!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{launch_exe}"),
+    ];
+
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let hive = RegKey::predef(root);
+        for subkey in &subkey_paths {
+            if let Ok(key) = hive.open_subkey(subkey) {
+                if let Ok(val) = key.get_value::<String, _>("") {
+                    let cleaned = val.trim().trim_matches('"');
+                    let candidate = PathBuf::from(cleaned);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_in_start_menu(app_name: &str, launch_exe: &str) -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        roots.push(
+            PathBuf::from(app_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        roots.push(
+            PathBuf::from(program_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+
+    let target_lnk = format!("{app_name}.lnk").to_lowercase();
+    let target_exe = launch_exe.to_lowercase();
+
+    for root in roots {
+        if let Some(found) = search_start_menu_dir(&root, &target_lnk, &target_exe, 3) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn search_start_menu_dir(
+    dir: &Path,
+    target_lnk: &str,
+    target_exe: &str,
+    depth: usize,
+) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_lowercase();
+                if lower == target_lnk || lower == target_exe {
+                    return Some(path);
+                }
+            }
+        } else if path.is_dir() && depth > 0 {
+            if let Some(found) = search_start_menu_dir(&path, target_lnk, target_exe, depth - 1) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
