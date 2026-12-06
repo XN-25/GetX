@@ -41,6 +41,12 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Autostart launches pass --minimized (registered by tauri-plugin-autostart
+    // on enable): start hidden in the tray instead of showing the main window.
+    let autostart_launch = std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--minimized" || arg == "--autostart");
+
     let mut builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -59,8 +65,14 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
+        // Registers the Run-key entry with the --minimized argument so an
+        // autostart launch is distinguishable from a normal one.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .manage(AppState::default())
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(desktop)]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -109,6 +121,17 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+
+            // The window is created hidden (tauri.conf.json `visible: false`).
+            // Normal launches show it here; autostart launches stay in the
+            // tray only. Background scans/updates keep running either way
+            // because the webview stays alive while the window is hidden.
+            if !autostart_launch {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

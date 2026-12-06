@@ -164,10 +164,12 @@ export type ThemePreference = 'system' | 'dark' | 'light';
 export interface UiConfig {
   theme: ThemePreference;
   onboardingCompleted: boolean;
+  /** Installed list: show runtimes/SDKs/MSIX system packages (default off). */
+  showSystemComponents: boolean;
 }
 
 /** How often the background update scan runs. */
-export type UpdateSchedule = 'manual' | 'daily' | 'weekly' | 'onLaunch';
+export type UpdateSchedule = 'manual' | 'daily' | 'weekly' | 'monthly' | 'onLaunch';
 
 /**
  * Update policy for an app. `notify` scans and notifies but never installs,

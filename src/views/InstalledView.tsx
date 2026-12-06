@@ -29,13 +29,14 @@ export default function InstalledView() {
   const queueLength = useInstallStore(s => s.queue.length);
   const setPcCloneOpen = useInstallStore(s => s.setPcCloneOpen);
   const openImportModal = useInstallStore(s => s.openImportModal);
+  const showSystem = useInstallStore(s => s.showSystemComponents);
+  const setShowSystem = useInstallStore(s => s.setShowSystemComponents);
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
   const [query, setQuery] = useState('');
-  const [showSystem, setShowSystem] = useState(false);
   const [batchSelection, setBatchSelection] = useState<Set<string>>(new Set());
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
 
@@ -238,12 +239,12 @@ export default function InstalledView() {
         <div className="flex items-center gap-3">
           <label
             className="flex items-center gap-2 select-none cursor-pointer"
-            title="Runtimes, SDKs, redistributables, drivers and KB updates"
+            title="Runtimes, SDKs, redistributables, MSIX system packages, drivers and KB updates"
           >
             <input
               type="checkbox"
               checked={showSystem}
-              onChange={e => setShowSystem(e.target.checked)}
+              onChange={e => void setShowSystem(e.target.checked)}
               className="h-4 w-4 accent-accent cursor-pointer"
             />
             <span className="text-xs text-ink/50 whitespace-nowrap">
@@ -366,7 +367,9 @@ export default function InstalledView() {
                   isBatchChecked ? 'border-dangerAccent/40' : 'border-overlay/[0.08]'
                 }`}
               >
-                {!isSelf && !isLocalPc && (
+                {/* Every row reserves the checkbox column so icons and names
+                    align, whether or not the row is selectable. */}
+                {!isSelf && !isLocalPc ? (
                   <input
                     type="checkbox"
                     checked={isBatchChecked}
@@ -375,6 +378,8 @@ export default function InstalledView() {
                     aria-label={`Select ${displayName} for uninstall`}
                     className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
                   />
+                ) : (
+                  <span aria-hidden="true" className="h-4 w-4 flex-shrink-0" />
                 )}
 
                 <AppIcon

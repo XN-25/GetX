@@ -128,6 +128,9 @@ struct AuditStateFile {
 pub struct UiConfig {
     pub theme: String,
     pub onboarding_completed: bool,
+    /// Installed list: show runtimes/SDKs/MSIX system packages (default off).
+    #[serde(default)]
+    pub show_system_components: bool,
 }
 
 impl Default for UiConfig {
@@ -135,6 +138,7 @@ impl Default for UiConfig {
         Self {
             theme: "system".to_string(),
             onboarding_completed: false,
+            show_system_components: false,
         }
     }
 }
@@ -671,6 +675,7 @@ mod tests {
         state.ui = UiConfig {
             theme: "light".to_string(),
             onboarding_completed: true,
+            show_system_components: false,
         };
         let out: serde_json::Value = serde_json::to_value(&state).expect("serialize");
 

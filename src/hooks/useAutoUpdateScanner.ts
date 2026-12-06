@@ -9,6 +9,7 @@ import type { AppUpdateInfo } from '../types/catalog';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const SEVEN_DAYS_MS = 7 * ONE_DAY_MS;
+const THIRTY_DAYS_MS = 30 * ONE_DAY_MS;
 /** How often the running app re-checks whether a daily/weekly scan is overdue. */
 const TICK_MS = 10 * 60 * 1000;
 /** Maximum auto-update attempts per app version: initial try + one retry. */
@@ -42,8 +43,8 @@ function autoUpdateAllowed(
  *
  * Runs inside the webview, so it keeps ticking while the window is hidden to
  * the tray as long as the process is alive. Scheduling is driven by the
- * persisted `lastAutoScanAt` stamp: a daily/weekly scan that came due while
- * the app was closed runs on the next launch or on the next overdue tick.
+ * persisted `lastAutoScanAt` stamp: a daily/weekly/monthly scan that came due
+ * while the app was closed runs on the next launch or on the next overdue tick.
  *
  * Safety rules:
  *  - manual schedule => never scans;
@@ -70,8 +71,13 @@ export function useAutoUpdateScanner() {
     if (prefs.schedule === 'manual') return;
 
     const now = Date.now();
-    if (prefs.schedule === 'daily' || prefs.schedule === 'weekly') {
-      const threshold = prefs.schedule === 'daily' ? ONE_DAY_MS : SEVEN_DAYS_MS;
+    if (prefs.schedule !== 'onLaunch') {
+      const threshold =
+        prefs.schedule === 'daily'
+          ? ONE_DAY_MS
+          : prefs.schedule === 'weekly'
+            ? SEVEN_DAYS_MS
+            : THIRTY_DAYS_MS;
       const elapsed = now - (prefs.lastAutoScanAt ?? 0);
       if (prefs.lastAutoScanAt !== null && elapsed < threshold) return;
     }
@@ -87,10 +93,16 @@ export function useAutoUpdateScanner() {
       }
 
       const updateList = Object.values(after.updates);
+      // Resolved mode decides what happens with each update: notify shows a
+      // notification, autoUpdate installs, "never" (manual) gets nothing.
+      const modeOf = (item: AppUpdateInfo) => resolveUpdateMode(after.updatePrefs, item.appId);
 
-      // 1. Notify once per new (appId, version) pair.
+      // 1. Notify once per new (appId, version) pair — but only for apps
+      //    whose resolved mode is "notify".
       const newOnes = updateList.filter(
-        item => prefs.notifiedUpdates[item.appId] !== item.availableVersion
+        item =>
+          modeOf(item) === 'notify' &&
+          prefs.notifiedUpdates[item.appId] !== item.availableVersion
       );
       if (newOnes.length > 0) {
         const granted = await ensureNotificationPermission();
@@ -106,11 +118,18 @@ export function useAutoUpdateScanner() {
         });
       }
 
-      // 2. Mark everything currently listed as notified (and prune stale
-      //    entries), regardless of whether a notification was just sent.
+      // 2. Mark only the updates covered by a notification as notified, and
+      //    prune stale entries. "Never update" apps are not recorded, so
+      //    switching them to Notify later surfaces the pending version
+      //    instead of silently suppressing it. Auto-updated apps are tracked
+      //    separately via autoUpdateAttempts; notifiedUpdates does not gate
+      //    auto-updating.
       const notified: Record<string, string> = {};
       for (const item of updateList) {
-        notified[item.appId] = item.availableVersion;
+        const mode = modeOf(item);
+        if (mode === 'notify') {
+          notified[item.appId] = item.availableVersion;
+        }
       }
 
       // 3. Auto-update only apps whose resolved mode is autoUpdate, and only

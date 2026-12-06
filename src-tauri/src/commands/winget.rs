@@ -383,9 +383,15 @@ fn alnum_key(s: &str) -> String {
 
 /// Heuristic for runtimes, redistributables, SDKs, drivers, KB updates and
 /// other machine-level noise that should be hidden behind the "Show system
-/// components" toggle by default.
-fn is_system_component(name: &str) -> bool {
+/// components" toggle by default. `id` additionally classifies MSIX packages
+/// (winget lists them as `MSIX\Microsoft.*`).
+fn is_system_component(name: &str, id: &str) -> bool {
     let l = name.to_lowercase();
+    let id_l = id.to_lowercase();
+    // Microsoft MSIX/Store system packages: codecs, language packs, frameworks.
+    if id_l.starts_with("msix\\microsoft") || id_l.starts_with("msix/microsoft") {
+        return true;
+    }
     if l.contains("redistributable") || l.starts_with("microsoft visual c++") {
         return true;
     }
@@ -402,12 +408,37 @@ fn is_system_component(name: &str) -> bool {
         || l.contains("windows sdk")
         || l.contains("windows software development kit")
         || l.contains("feature on demand")
+        || l.contains("features on demand")
         || l.contains("driver")
         || l.contains(" (kb")
     {
         return true;
     }
-    if l.contains("runtime") && (l.starts_with("microsoft") || l.contains("package")) {
+    if l.contains("runtime") && (l.starts_with("microsoft") || l.contains("package") || l.contains("windows")) {
+        return true;
+    }
+    // MSIX noise by display name: local/language experience packs, VCLibs,
+    // UI.Xaml, video/image codecs and media extensions, app frameworks.
+    if l.contains("local experience pack")
+        || l.contains("language experience pack")
+        || l.contains("language pack")
+        || l.contains("vclibs")
+        || l.contains("ui.xaml")
+        || l.contains("uixaml")
+        || l.contains("codec")
+        || l.contains("encoder video extension")
+        || l.contains("decoder video extension")
+        || l.contains("video extensions")
+        || l.contains("video extension")
+        || l.contains("media extension")
+        || l.contains("raw image extension")
+        || l.contains("webp image extension")
+        || l.contains("hevc")
+        || l.contains("vp9")
+        || l.contains("av1 video")
+        || l.contains("framework package")
+        || (l.starts_with("microsoft") && l.contains("framework"))
+    {
         return true;
     }
     l.starts_with("update")
@@ -656,7 +687,7 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
                 row.id.clone()
             };
             found.entry(app_id.clone()).or_insert_with(|| InstalledAppInfo {
-                is_system: is_system_component(&row.name),
+                is_system: is_system_component(&row.name, &row.id),
                 app_id,
                 id: row.id.clone(),
                 name: row.name.clone(),
@@ -703,7 +734,7 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
         found.insert(
             id.clone(),
             InstalledAppInfo {
-                is_system: is_system_component(&entry.display_name),
+                is_system: is_system_component(&entry.display_name, &entry.key_name),
                 app_id: id.clone(),
                 id,
                 name: entry.display_name.clone(),
@@ -744,7 +775,7 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
         found.insert(
             id.clone(),
             InstalledAppInfo {
-                is_system: is_system_component(&pkg.name),
+                is_system: is_system_component(&pkg.name, &pkg.package_family_name),
                 app_id: id.clone(),
                 id,
                 name: pkg.name.clone(),

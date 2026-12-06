@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
+import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { useInstallStore } from '../store/installStore';
 import type { ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
 
@@ -14,6 +15,7 @@ const SCHEDULE_OPTIONS: Array<{ id: UpdateSchedule; label: string }> = [
   { id: 'onLaunch', label: 'On app launch' },
   { id: 'daily', label: 'Daily' },
   { id: 'weekly', label: 'Weekly' },
+  { id: 'monthly', label: 'Monthly' },
 ];
 
 const MODE_OPTIONS: Array<{ id: UpdateMode; label: string; hint: string }> = [
@@ -46,6 +48,46 @@ export default function SettingsView() {
 
   // One-time confirmation before enabling automatic installs.
   const [pendingAutoMode, setPendingAutoMode] = useState(false);
+
+  // Real autostart state, read from the OS (Run key) on mount.
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    isEnabled()
+      .then(value => {
+        if (!cancelled) setAutostartEnabled(value);
+      })
+      .catch(() => {
+        // Outside Tauri webview or permission missing: leave off.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function handleAutostartToggle(next: boolean) {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    try {
+      if (next) {
+        await enable();
+      } else {
+        await disable();
+      }
+      setAutostartEnabled(next);
+    } catch (err) {
+      pushToast({
+        message: `Could not ${next ? 'enable' : 'disable'} launch on sign-in: ${
+          typeof err === 'string' ? err : String(err)
+        }`,
+        type: 'error',
+      });
+    } finally {
+      setAutostartBusy(false);
+    }
+  }
 
   function handleModeClick(mode: UpdateMode) {
     if (mode === 'autoUpdate' && updatePrefs.defaultMode !== 'autoUpdate') {
@@ -131,7 +173,7 @@ export default function SettingsView() {
                   ? 'Only check when you click "Check now"'
                   : option.id === 'onLaunch'
                     ? 'Check once every time the app starts'
-                    : `Check automatically ${option.id === 'daily' ? 'once a day' : 'once a week'}, including after the app was closed`
+                    : `Check automatically ${option.id === 'daily' ? 'once a day' : option.id === 'weekly' ? 'once a week' : 'once a month'}, including after the app was closed`
               }
               className={`h-8 px-4 rounded-full text-xs font-medium transition duration-150 ${
                 updatePrefs.schedule === option.id
@@ -207,6 +249,33 @@ export default function SettingsView() {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Startup: launch on sign-in */}
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
+        <div className="flex items-center gap-2 mb-4">
+          <Power size={15} className="text-ink/[0.6]" strokeWidth={1.75} />
+          <h2 className="text-sm font-semibold text-ink">Startup</h2>
+        </div>
+
+        <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-ink">
+              Launch GetX when I sign in
+            </span>
+            <span className="block text-[11px] text-muted mt-0.5">
+              Starts quietly in the system tray; scheduled update checks keep
+              running from there.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={autostartEnabled}
+            disabled={autostartBusy}
+            onChange={e => void handleAutostartToggle(e.target.checked)}
+            className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
+          />
+        </label>
       </div>
 
       {/* Onboarding */}

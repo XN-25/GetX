@@ -202,6 +202,8 @@ interface InstallState {
   theme: ThemePreference;
   onboardingCompleted: boolean;
   onboardingOpen: boolean;
+  /** Installed list "Show system components" toggle (persisted, off default). */
+  showSystemComponents: boolean;
   initialized: boolean;
   /// True once get_ui_config has resolved in initialize(); the onboarding
   /// auto-open must wait for this so a not-yet-loaded flag (default false)
@@ -223,6 +225,7 @@ interface InstallState {
 
   initialize: () => Promise<void>;
   setTheme: (theme: ThemePreference) => Promise<void>;
+  setShowSystemComponents: (show: boolean) => Promise<void>;
   completeOnboarding: () => Promise<void>;
   resetOnboarding: () => Promise<void>;
   setOnboardingOpen: (open: boolean) => void;
@@ -526,6 +529,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
     theme: 'system',
     onboardingCompleted: false,
     onboardingOpen: false,
+    showSystemComponents: false,
     initialized: false,
     uiConfigLoaded: false,
     updatePrefs: DEFAULT_UPDATE_PREFS,
@@ -589,7 +593,26 @@ export const useInstallStore = create<InstallState>((set, get) => {
       set({ theme });
       try {
         await invoke<UiConfig>('save_ui_config', {
-          config: { theme, onboardingCompleted: get().onboardingCompleted },
+          config: {
+            theme,
+            onboardingCompleted: get().onboardingCompleted,
+            showSystemComponents: get().showSystemComponents,
+          },
+        });
+      } catch {
+        // Ignore outside Tauri webview
+      }
+    },
+
+    setShowSystemComponents: async (show: boolean) => {
+      set({ showSystemComponents: show });
+      try {
+        await invoke<UiConfig>('save_ui_config', {
+          config: {
+            theme: get().theme,
+            onboardingCompleted: get().onboardingCompleted,
+            showSystemComponents: show,
+          },
         });
       } catch {
         // Ignore outside Tauri webview
@@ -600,7 +623,11 @@ export const useInstallStore = create<InstallState>((set, get) => {
       set({ onboardingCompleted: true, onboardingOpen: false });
       try {
         await invoke<UiConfig>('save_ui_config', {
-          config: { theme: get().theme, onboardingCompleted: true },
+          config: {
+            theme: get().theme,
+            onboardingCompleted: true,
+            showSystemComponents: get().showSystemComponents,
+          },
         });
       } catch {
         // Ignore outside Tauri webview
@@ -615,7 +642,11 @@ export const useInstallStore = create<InstallState>((set, get) => {
       set({ onboardingCompleted: false });
       try {
         await invoke<UiConfig>('save_ui_config', {
-          config: { theme: get().theme, onboardingCompleted: false },
+          config: {
+            theme: get().theme,
+            onboardingCompleted: false,
+            showSystemComponents: get().showSystemComponents,
+          },
         });
       } catch {
         // Ignore outside Tauri webview
@@ -686,7 +717,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
       // outcome, so the auto-open in App.tsx never acts on the default.
       try {
         const ui = await invoke<UiConfig>('get_ui_config');
-        set({ theme: ui.theme, onboardingCompleted: ui.onboardingCompleted, uiConfigLoaded: true });
+        set({
+          theme: ui.theme,
+          onboardingCompleted: ui.onboardingCompleted,
+          showSystemComponents: ui.showSystemComponents ?? false,
+          uiConfigLoaded: true,
+        });
       } catch {
         set({ uiConfigLoaded: true });
         // Ignore outside Tauri webview

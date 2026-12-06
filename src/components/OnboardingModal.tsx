@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Compass,
   Download,
   Eye,
@@ -14,15 +16,18 @@ import {
   Monitor,
   Moon,
   Package,
+  Power,
+  RefreshCw,
   Search,
   Share2,
   ShieldCheck,
   Sparkles,
   Sun,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
-import type { AiConfig, AiProvider, ThemePreference } from '../types/catalog';
+import type { AiConfig, AiProvider, ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
 import appIconUrl from '../../app-icon.png';
 
 const STEPS = [
@@ -31,6 +36,9 @@ const STEPS = [
   'Finding apps',
   'Basic use',
   'Sharing',
+  'Updates',
+  'Check schedule',
+  'Startup',
   'AI (optional)',
   'Done',
 ] as const;
@@ -91,10 +99,37 @@ const WELCOME_HIGHLIGHTS: Array<{
 ];
 
 function StepIcon({ step, className }: { step: number; className?: string }) {
-  const icons = [Download, Sun, Search, Package, Share2, Sparkles, Check];
+  const icons = [Download, Sun, Search, Package, Share2, RefreshCw, Clock, Power, Sparkles, Check];
   const Icon = icons[step] ?? Check;
   return <Icon size={22} strokeWidth={1.75} className={className} />;
 }
+
+/** Onboarding "Updates" step options (same setting the Updates feature reads). */
+const ONBOARDING_MODE_OPTIONS: Array<{ id: UpdateMode; label: string; hint: string }> = [
+  {
+    id: 'notify',
+    label: 'Notify only',
+    hint: 'GetX tells you when updates are available; you install them.',
+  },
+  {
+    id: 'autoUpdate',
+    label: 'Auto-update',
+    hint: 'New versions install automatically in the background.',
+  },
+  {
+    id: 'never',
+    label: 'Manual',
+    hint: 'No automatic checks — update apps yourself from the Updates tab.',
+  },
+];
+
+/** Onboarding "Check schedule" step options (same setting the scanner reads). */
+const ONBOARDING_SCHEDULE_OPTIONS: Array<{ id: UpdateSchedule; label: string; hint: string }> = [
+  { id: 'daily', label: 'Daily', hint: 'Check once a day' },
+  { id: 'weekly', label: 'Weekly', hint: 'Check once a week' },
+  { id: 'monthly', label: 'Monthly', hint: 'Check once a month' },
+  { id: 'manual', label: 'Manual only', hint: 'Only when you click "Check now"' },
+];
 
 export default function OnboardingModal() {
   const open = useInstallStore(s => s.onboardingOpen);
@@ -104,6 +139,9 @@ export default function OnboardingModal() {
   const setTheme = useInstallStore(s => s.setTheme);
   const saveAiConfig = useInstallStore(s => s.saveAiConfig);
   const pushToast = useInstallStore(s => s.pushToast);
+  const updatePrefs = useInstallStore(s => s.updatePrefs);
+  const setGlobalUpdateMode = useInstallStore(s => s.setGlobalUpdateMode);
+  const setUpdateSchedule = useInstallStore(s => s.setUpdateSchedule);
 
   const [step, setStep] = useState(0);
   const [aiDraft, setAiDraft] = useState<AiConfig>({
@@ -116,6 +154,9 @@ export default function OnboardingModal() {
   const [showKey, setShowKey] = useState(false);
   const [aiTest, setAiTest] = useState<{ ok: boolean; msg: string } | null>(null);
   const [aiBusy, setAiBusy] = useState<'save' | 'test' | null>(null);
+  // Startup step: mirrors the OS autostart state while the modal is open.
+  const [autostartChecked, setAutostartChecked] = useState(false);
+  const [autostartBusy, setAutostartBusy] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
 
@@ -130,6 +171,11 @@ export default function OnboardingModal() {
     const stored = useInstallStore.getState().aiConfig;
     setStep(0);
     setAiTest(null);
+    // Startup step: prefill from the real autostart state so the checkbox
+    // shows what actually happens on sign-in.
+    isEnabled()
+      .then(value => setAutostartChecked(value))
+      .catch(() => setAutostartChecked(false));
     setAiDraft(prev =>
       stored
         ? { ...stored }
@@ -193,6 +239,29 @@ export default function OnboardingModal() {
       setAiTest({ ok: false, msg: typeof err === 'string' ? err : String(err) });
     } finally {
       setAiBusy(null);
+    }
+  }
+
+  async function handleAutostartToggle(next: boolean) {
+    if (autostartBusy) return;
+    setAutostartBusy(true);
+    setAutostartChecked(next);
+    try {
+      if (next) {
+        await enable();
+      } else {
+        await disable();
+      }
+    } catch (err) {
+      setAutostartChecked(!next);
+      pushToast({
+        message: `Could not ${next ? 'enable' : 'disable'} launch on sign-in: ${
+          typeof err === 'string' ? err : String(err)
+        }`,
+        type: 'error',
+      });
+    } finally {
+      setAutostartBusy(false);
     }
   }
 
@@ -483,6 +552,110 @@ export default function OnboardingModal() {
               {step === 5 && (
                 <div className="flex flex-col gap-3 pt-1">
                   <p className="text-sm text-ink/85 leading-relaxed">
+                    How should GetX handle updates? You can change this any time
+                    in <span className="font-semibold text-ink">Settings</span>{' '}
+                    or per app in the <span className="font-semibold text-ink">Updates</span> tab.
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    {ONBOARDING_MODE_OPTIONS.map(option => {
+                      const selected = updatePrefs.defaultMode === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => void setGlobalUpdateMode(option.id)}
+                          aria-pressed={selected}
+                          className={`text-left rounded-xl px-3.5 py-2.5 border transition-all duration-150 ${
+                            selected
+                              ? 'border-accent bg-accent/[0.08]'
+                              : 'border-overlay/[0.1] bg-inset hover:border-overlay/[0.25]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            {option.id === 'autoUpdate' && (
+                              <Zap size={12} strokeWidth={2.25} className="text-accent" />
+                            )}
+                            <span className="text-xs font-semibold text-ink">{option.label}</span>
+                          </div>
+                          <div className="text-[11px] text-muted leading-snug mt-0.5">
+                            {option.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {step === 6 && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <p className="text-sm text-ink/85 leading-relaxed">
+                    How often should GetX check for new versions? A check that
+                    comes due while GetX is closed runs shortly after the next
+                    launch.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {ONBOARDING_SCHEDULE_OPTIONS.map(option => {
+                      const selected = updatePrefs.schedule === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => void setUpdateSchedule(option.id)}
+                          aria-pressed={selected}
+                          className={`rounded-xl px-3.5 py-2.5 text-left border transition-all duration-150 ${
+                            selected
+                              ? 'border-accent bg-accent/[0.08]'
+                              : 'border-overlay/[0.1] bg-inset hover:border-overlay/[0.25]'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold text-ink">{option.label}</div>
+                          <div className="text-[11px] text-muted leading-snug mt-0.5">
+                            {option.hint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {step === 7 && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <p className="text-sm text-ink/85 leading-relaxed">
+                    GetX can run quietly in the system tray so scheduled checks
+                    keep working in the background.
+                  </p>
+                  <label
+                    className={`flex items-center justify-between gap-4 rounded-xl px-3.5 py-3 border cursor-pointer select-none transition-all duration-150 ${
+                      autostartChecked
+                        ? 'border-accent bg-accent/[0.08]'
+                        : 'border-overlay/[0.1] bg-inset hover:border-overlay/[0.25]'
+                    }`}
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-xs font-semibold text-ink">
+                        Start GetX with Windows
+                      </span>
+                      <span className="block text-[11px] text-muted leading-snug mt-0.5">
+                        Launches quietly in the tray when you sign in; click the
+                        tray icon to open it. Change this any time in Settings.
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={autostartChecked}
+                      disabled={autostartBusy}
+                      onChange={e => void handleAutostartToggle(e.target.checked)}
+                      className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {step === 8 && (
+                <div className="flex flex-col gap-3 pt-1">
+                  <p className="text-sm text-ink/85 leading-relaxed">
                     GetX AI is <span className="font-semibold text-ink">bring-your-own-key</span>:{' '}
                     your key is stored locally and AI only runs when{' '}
                     <span className="font-semibold text-ink">you click a button</span>.
@@ -588,7 +761,7 @@ export default function OnboardingModal() {
                 </div>
               )}
 
-              {step === 6 && (
+              {step === 9 && (
                 <div className="flex flex-col items-center text-center gap-4 pt-6">
                   <LayoutGrid size={36} className="text-accent" strokeWidth={1.5} />
                   <p className="text-sm text-ink/85 leading-relaxed max-w-sm">
@@ -623,7 +796,7 @@ export default function OnboardingModal() {
                 </button>
               ) : (
                 <div className="flex items-center gap-2">
-                  {step === 5 && (
+                  {step === 8 && (
                     <button
                       type="button"
                       onClick={goNext}
