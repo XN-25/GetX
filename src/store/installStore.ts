@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { applyTheme } from '../hooks/useTheme';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import catalogData from '../data/catalog.json';
+import generatedBundledData from '../data/catalog.generated.json';
 import type {
   AiAppAnalysis,
   AiConfig,
@@ -28,6 +29,225 @@ import type { ShareAppRef, SharedPackPayload } from '../utils/shareCodec';
 const catalogMap = new Map<string, CatalogApp>(
   (catalogData as CatalogApp[]).map(app => [app.id, app])
 );
+
+/** The bundled, curated catalog — the offline fallback. */
+export const CURATED_CATALOG: CatalogApp[] = catalogData as CatalogApp[];
+
+/** Default hosted generated catalog (Stage 3). Fetched silently in the
+ *  background, throttled, and cached separately from the custom source. */
+// TODO(catalog): this URL was provided by the user; if GetX ever needs a
+// different default host, update it here and in the Settings copy.
+export const DEFAULT_CATALOG_URL = 'https://getxcat.netlify.app/catalog.generated.json';
+
+/** Minimum time between automatic background fetches of a remote source. */
+const CATALOG_REFETCH_THROTTLE_MS = 6 * 60 * 60 * 1000;
+
+/** Catalog origins in merge priority order (earlier wins on conflicts). */
+type CatalogOrigin = 'built-in' | 'default' | 'custom';
+
+const VALID_CATEGORIES: ReadonlySet<AppCategory> = new Set([
+  'Browsers',
+  'Windows Tweaks',
+  'Media & Video',
+  'Privacy',
+  'Utilities',
+  'AI & ML',
+  'Other',
+  'WinGet',
+] as AppCategory[]);
+
+const MAX_GENERATED_APPS = 10000;
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+function deriveInitial(name: string): string {
+  return (
+    name
+      .split(/\s+/)
+      .slice(0, 2)
+      .map(w => w[0]?.toUpperCase() ?? '')
+      .join('') || 'AP'
+  );
+}
+
+/** Fields a remote catalog entry may not set: only the bundled curated
+ *  catalog is trusted for direct installer/ZIP downloads. */
+const FORBIDDEN_ENTRY_FIELDS = [
+  'downloadUrl',
+  'download_url',
+  'installerUrl',
+  'installer_url',
+  'installerUrlX64',
+  'installerUrlArm64',
+  'portableUrl',
+  'portable_url',
+  'zipUrl',
+  'zip_url',
+] as const;
+
+/**
+ * Coerces one raw generated-catalog entry into a full CatalogApp, filling
+ * every required curated field with a safe default so existing consumers
+ * (cards, detail view, install queue) work unchanged. Returns null for
+ * entries that are unusable or rejected by the safety rules: missing
+ * id/name/wingetId, non-winget install methods, or entries trying to supply
+ * installer/ZIP URLs (generated apps install only via their wingetId).
+ */
+function normalizeGeneratedApp(raw: unknown, origin: CatalogOrigin): CatalogApp | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  const id = asString(r.id);
+  const name = asString(r.name);
+  const wingetId = asString(r.wingetId);
+  if (!id || !name || !wingetId) return null;
+  // Safety: generated apps install only through winget by their wingetId.
+  if (typeof r.installMethod === 'string' && r.installMethod !== 'winget') {
+    console.warn(`[catalog] rejecting ${id}: installMethod "${r.installMethod}" is not winget`);
+    return null;
+  }
+  for (const field of FORBIDDEN_ENTRY_FIELDS) {
+    const value = r[field];
+    if (typeof value === 'string' && value.trim() !== '') {
+      console.warn(`[catalog] rejecting ${id}: forbidden field "${field}" (installer URLs are only trusted from the built-in catalog)`);
+      return null;
+    }
+  }
+
+  const description = asString(r.description);
+  const tagline =
+    asString(r.tagline) ??
+    (description ? description.slice(0, 90) : undefined) ??
+    name;
+  const latestVersion = asString(r.latestVersion) ?? asString(r.version);
+  const category = asString(r.category);
+  const tags = Array.isArray(r.tags)
+    ? r.tags.filter((t): t is string => typeof t === 'string')
+    : undefined;
+
+  return {
+    id,
+    name,
+    publisher: asString(r.publisher) ?? '',
+    category:
+      category && VALID_CATEGORIES.has(category as AppCategory)
+        ? (category as AppCategory)
+        : 'Other',
+    tagline,
+    version: latestVersion ?? '',
+    storeVersion: null,
+    storeVersionsBehind: 0,
+    storeNote: '',
+    downloadCount: typeof r.downloadCount === 'number' ? r.downloadCount : 0,
+    downloadLabel: asString(r.downloadLabel) ?? '',
+    sha256: asString(r.sha256) ?? '',
+    safetyStatus: 'Safe',
+    safetySummary: asString(r.safetySummary) ?? '',
+    arch: asString(r.arch) ?? '',
+    accentColor: asString(r.accentColor) ?? 'rgb(var(--icon-fallback))',
+    iconInitial: asString(r.iconInitial) ?? deriveInitial(name),
+    size: asString(r.size) ?? '',
+    simpleIconSlug: asString(r.simpleIconSlug) ?? null,
+    installMethod: 'winget',
+    wingetId,
+    launchExe: asString(r.launchExe) ?? '',
+    homepage: asString(r.homepage),
+    description,
+    license: asString(r.license),
+    tags,
+    latestVersion,
+    updatedAt: asString(r.updatedAt),
+    source: origin,
+  };
+}
+
+/** Normalizes a raw array, skipping (and logging) unusable entries. */
+function normalizeCatalogArray(payload: unknown, origin: CatalogOrigin): CatalogApp[] {
+  if (!Array.isArray(payload)) return [];
+  const apps: CatalogApp[] = [];
+  let rejected = 0;
+  for (const raw of payload) {
+    const app = normalizeGeneratedApp(raw, origin);
+    if (app) apps.push(app);
+    else rejected += 1;
+  }
+  if (rejected > 0) {
+    console.warn(`[catalog] ${origin}: skipped ${rejected} invalid or unsafe entr${rejected === 1 ? 'y' : 'ies'}`);
+  }
+  return apps;
+}
+
+/**
+ * Validates a parsed remote catalog payload and normalizes its entries for
+ * one source. Throws with a descriptive message on anything unusable so the
+ * caller keeps that source's cache (or the built-in catalog).
+ */
+export function parseGeneratedCatalog(payload: unknown, origin: CatalogOrigin): CatalogApp[] {
+  if (!Array.isArray(payload)) {
+    throw new Error('Remote catalog is invalid: expected a JSON array of app objects');
+  }
+  if (payload.length > MAX_GENERATED_APPS) {
+    throw new Error(`Remote catalog is invalid: more than ${MAX_GENERATED_APPS} entries`);
+  }
+  const apps = normalizeCatalogArray(payload, origin);
+  if (apps.length === 0) {
+    throw new Error('Remote catalog is invalid: no usable app entries (need id, name, wingetId)');
+  }
+  return apps;
+}
+
+/** The built-in generated snapshot bundled with the app. May be empty; it
+ *  never invalidates the catalog (unlike remote sources). */
+const BUILTIN_GENERATED: CatalogApp[] = normalizeCatalogArray(
+  generatedBundledData,
+  'built-in'
+);
+
+/** Built-in source: curated + bundled generated, merged curated-first. */
+export const BUILTIN_CATALOG: CatalogApp[] = mergeCatalogs(CURATED_CATALOG, BUILTIN_GENERATED);
+
+/** Persists the whole `ui` section of audit_state.json (read-modify-write on
+ *  the Rust side keeps every other section intact). */
+async function persistUiConfig(s: {
+  theme: ThemePreference;
+  onboardingCompleted: boolean;
+  showSystemComponents: boolean;
+  remoteCatalogUrl: string;
+  customCatalogUrl: string;
+  defaultCatalogEnabled: boolean;
+}) {
+  try {
+    await invoke<UiConfig>('save_ui_config', { config: s });
+  } catch {
+    // Ignore outside Tauri webview
+  }
+}
+
+/**
+ * Merges generated apps behind the curated ones. Curated entries win on
+ * conflicts (by catalog id and by wingetId), and generated duplicates are
+ * dropped so winget search de-duplication stays exact.
+ */
+export function mergeCatalogs(curated: CatalogApp[], generated: CatalogApp[]): CatalogApp[] {
+  const curatedIds = new Set(curated.map(a => a.id.toLowerCase()));
+  const curatedWingetIds = new Set(
+    curated.map(a => a.wingetId?.toLowerCase()).filter((w): w is string => Boolean(w))
+  );
+  const seenIds = new Set<string>();
+  const seenWingetIds = new Set<string>();
+  const extras: CatalogApp[] = [];
+  for (const app of generated) {
+    const idKey = app.id.toLowerCase();
+    const wingetKey = app.wingetId?.toLowerCase();
+    if (curatedIds.has(idKey) || (wingetKey && curatedWingetIds.has(wingetKey))) continue;
+    if (seenIds.has(idKey) || (wingetKey && seenWingetIds.has(wingetKey))) continue;
+    seenIds.add(idKey);
+    if (wingetKey) seenWingetIds.add(wingetKey);
+    extras.push(app);
+  }
+  return [...curated, ...extras];
+}
 
 export type NavSection = 'dashboard' | 'discover' | 'packs' | 'updates' | 'installed' | 'settings';
 
@@ -204,6 +424,19 @@ interface InstallState {
   onboardingOpen: boolean;
   /** Installed list "Show system components" toggle (persisted, off default). */
   showSystemComponents: boolean;
+  /** Built-in + default + custom catalogs, merged (earlier source wins). */
+  mergedCatalog: CatalogApp[];
+  /** Legacy single remote catalog URL — Stage 3 migration only, then ''. */
+  remoteCatalogUrl: string;
+  /** Default hosted generated catalog (apps + fetch bookkeeping). */
+  defaultCatalog: CatalogApp[];
+  defaultCatalogEnabled: boolean;
+  defaultCatalogLastRefreshed: number | null;
+  /** Optional user-entered remote catalog (apps + fetch bookkeeping). */
+  customCatalog: CatalogApp[];
+  customCatalogUrl: string;
+  customCatalogLastRefreshed: number | null;
+  catalogRefreshing: boolean;
   initialized: boolean;
   /// True once get_ui_config has resolved in initialize(); the onboarding
   /// auto-open must wait for this so a not-yet-loaded flag (default false)
@@ -226,6 +459,16 @@ interface InstallState {
   initialize: () => Promise<void>;
   setTheme: (theme: ThemePreference) => Promise<void>;
   setShowSystemComponents: (show: boolean) => Promise<void>;
+  setCustomCatalogUrl: (url: string) => Promise<void>;
+  setDefaultCatalogEnabled: (enabled: boolean) => Promise<void>;
+  /** Internal: fetch+validate+cache one remote source ('default' | 'custom'). */
+  fetchCatalogSource: (
+    source: 'default' | 'custom',
+    opts?: { silent?: boolean; force?: boolean }
+  ) => Promise<boolean>;
+  /** Internal: merge one source's persisted cache (if valid). */
+  loadCachedCatalog: (source: 'default' | 'custom') => Promise<void>;
+  refreshCatalog: (opts?: { silent?: boolean }) => Promise<boolean>;
   completeOnboarding: () => Promise<void>;
   resetOnboarding: () => Promise<void>;
   setOnboardingOpen: (open: boolean) => void;
@@ -530,6 +773,15 @@ export const useInstallStore = create<InstallState>((set, get) => {
     onboardingCompleted: false,
     onboardingOpen: false,
     showSystemComponents: false,
+    mergedCatalog: BUILTIN_CATALOG,
+    remoteCatalogUrl: '',
+    defaultCatalog: [],
+    defaultCatalogEnabled: true,
+    defaultCatalogLastRefreshed: null,
+    customCatalog: [],
+    customCatalogUrl: '',
+    customCatalogLastRefreshed: null,
+    catalogRefreshing: false,
     initialized: false,
     uiConfigLoaded: false,
     updatePrefs: DEFAULT_UPDATE_PREFS,
@@ -591,47 +843,156 @@ export const useInstallStore = create<InstallState>((set, get) => {
     setTheme: async (theme: ThemePreference) => {
       applyTheme(theme);
       set({ theme });
-      try {
-        await invoke<UiConfig>('save_ui_config', {
-          config: {
-            theme,
-            onboardingCompleted: get().onboardingCompleted,
-            showSystemComponents: get().showSystemComponents,
-          },
-        });
-      } catch {
-        // Ignore outside Tauri webview
-      }
+      await persistUiConfig(get());
     },
 
     setShowSystemComponents: async (show: boolean) => {
       set({ showSystemComponents: show });
+      await persistUiConfig(get());
+    },
+
+    setCustomCatalogUrl: async (url: string) => {
+      const trimmed = url.trim();
+      set({ customCatalogUrl: trimmed });
+      await persistUiConfig(get());
+      if (!trimmed) {
+        // Remove: drop the custom apps immediately; the stale cache file on
+        // disk is simply never read again unless the same URL returns.
+        set(s => ({
+          customCatalog: [],
+          customCatalogLastRefreshed: null,
+          mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog]),
+        }));
+        return;
+      }
+      // User-entered URL: fetch right away (not throttled, errors surfaced).
+      await get().fetchCatalogSource('custom', { silent: true });
+    },
+
+    setDefaultCatalogEnabled: async (enabled: boolean) => {
+      set({ defaultCatalogEnabled: enabled });
+      await persistUiConfig(get());
+      if (!enabled) {
+        // Unmerge the default source but keep its cache for re-enabling.
+        set(s => ({
+          defaultCatalog: [],
+          mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.customCatalog]),
+        }));
+        return;
+      }
+      // Re-enable: restore the cached copy first (if valid), then refresh.
+      await get().loadCachedCatalog('default');
+      void get().fetchCatalogSource('default', { silent: true });
+    },
+
+    /** Fetches, validates and caches ONE remote source. A failure here never
+     *  touches the other source: its cached apps (or none) stay merged and
+     *  the built-in catalog keeps the app working. */
+    fetchCatalogSource: async (source, opts) => {
+      if (source === 'default' && !get().defaultCatalogEnabled) return false;
+      const url = source === 'default' ? DEFAULT_CATALOG_URL : get().customCatalogUrl;
+      if (!url) return false;
       try {
-        await invoke<UiConfig>('save_ui_config', {
-          config: {
-            theme: get().theme,
-            onboardingCompleted: get().onboardingCompleted,
-            showSystemComponents: show,
-          },
-        });
-      } catch {
-        // Ignore outside Tauri webview
+        const body = await invoke<string>('fetch_remote_catalog', { url });
+        // Validate fully before replacing this source's cache or apps.
+        const apps = parseGeneratedCatalog(JSON.parse(body), source);
+        const fetchedAt = Date.now();
+        await invoke('write_remote_catalog_cache', { source, cache: { url, fetchedAt, apps } });
+        set(
+          source === 'default'
+            ? (s: InstallState) => ({
+                defaultCatalog: apps,
+                defaultCatalogLastRefreshed: fetchedAt,
+                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...apps, ...s.customCatalog]),
+              })
+            : (s: InstallState) => ({
+                customCatalog: apps,
+                customCatalogLastRefreshed: fetchedAt,
+                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog, ...apps]),
+              })
+        );
+        return true;
+      } catch (err) {
+        const msg = typeof err === 'string' ? err : String(err);
+        console.warn(`[catalog] ${source} catalog refresh failed (keeping cached/built-in):`, msg);
+        if (!opts?.silent) {
+          get().pushToast({
+            message: `${source === 'default' ? 'Default' : 'Custom'} catalog refresh failed: ${msg}`,
+            type: 'error',
+          });
+        }
+        return false;
+      }
+    },
+
+    /** Loads one source's persisted cache into the merge. Invalid caches are
+     *  logged and ignored — the built-in catalog remains. */
+    loadCachedCatalog: async source => {
+      if (source === 'custom' && !get().customCatalogUrl) return;
+      if (source === 'default' && !get().defaultCatalogEnabled) return;
+      try {
+        const cache = await invoke<{
+          url: string;
+          fetchedAt: number;
+          apps: unknown;
+        } | null>('read_remote_catalog_cache', { source });
+        if (!cache?.apps) return;
+        const apps = parseGeneratedCatalog(cache.apps, source);
+        set(
+          source === 'default'
+            ? (s: InstallState) => ({
+                defaultCatalog: apps,
+                defaultCatalogLastRefreshed: cache.fetchedAt,
+                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...apps, ...s.customCatalog]),
+              })
+            : (s: InstallState) => ({
+                customCatalog: apps,
+                customCatalogLastRefreshed: cache.fetchedAt,
+                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog, ...apps]),
+              })
+        );
+      } catch (err) {
+        console.warn(`[catalog] cached ${source} catalog unusable:`, err);
+      }
+    },
+
+    /** Refreshes all enabled remote sources; each is validated and cached
+     *  independently, so one failure never affects the others. */
+    refreshCatalog: async (opts?: { silent?: boolean }) => {
+      const state = get();
+      const targets: Array<'default' | 'custom'> = [];
+      if (state.defaultCatalogEnabled) targets.push('default');
+      if (state.customCatalogUrl) targets.push('custom');
+      if (targets.length === 0 || state.catalogRefreshing) return false;
+      set({ catalogRefreshing: true });
+      try {
+        const results = await Promise.all(
+          targets.map(source => state.fetchCatalogSource(source, { silent: true, force: true }))
+        );
+        const failed = results.filter(ok => !ok).length;
+        if (!opts?.silent) {
+          if (failed === 0) {
+            const counts = useInstallStore.getState();
+            get().pushToast({
+              message: `Catalog refreshed — ${counts.mergedCatalog.length} apps loaded.`,
+              type: 'info',
+            });
+          } else {
+            get().pushToast({
+              message: `Catalog refresh: ${failed} of ${targets.length} source${targets.length === 1 ? '' : 's'} failed — keeping their cached apps.`,
+              type: 'error',
+            });
+          }
+        }
+        return failed === 0;
+      } finally {
+        set({ catalogRefreshing: false });
       }
     },
 
     completeOnboarding: async () => {
       set({ onboardingCompleted: true, onboardingOpen: false });
-      try {
-        await invoke<UiConfig>('save_ui_config', {
-          config: {
-            theme: get().theme,
-            onboardingCompleted: true,
-            showSystemComponents: get().showSystemComponents,
-          },
-        });
-      } catch {
-        // Ignore outside Tauri webview
-      }
+      await persistUiConfig(get());
     },
 
     setOnboardingOpen: (open: boolean) => set({ onboardingOpen: open }),
@@ -640,17 +1001,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
     // the next launch. Persists via save_ui_config like completeOnboarding.
     resetOnboarding: async () => {
       set({ onboardingCompleted: false });
-      try {
-        await invoke<UiConfig>('save_ui_config', {
-          config: {
-            theme: get().theme,
-            onboardingCompleted: false,
-            showSystemComponents: get().showSystemComponents,
-          },
-        });
-      } catch {
-        // Ignore outside Tauri webview
-      }
+      await persistUiConfig(get());
     },
 
     setAiAnalysisCache: (key: string, analysis: AiAppAnalysis) =>
@@ -717,15 +1068,62 @@ export const useInstallStore = create<InstallState>((set, get) => {
       // outcome, so the auto-open in App.tsx never acts on the default.
       try {
         const ui = await invoke<UiConfig>('get_ui_config');
+        // Stage 3 migration of the legacy single remoteCatalogUrl: the
+        // default hosted URL (or empty) is simply cleared; anything else
+        // moves into the custom catalog field so existing setups keep
+        // working. The legacy field ends up cleared in every case.
+        const legacyUrl = ui.remoteCatalogUrl ?? '';
+        let customUrl = ui.customCatalogUrl ?? '';
+        let legacyNeedsClearing = false;
+        if (legacyUrl) {
+          if (legacyUrl !== DEFAULT_CATALOG_URL && !customUrl) {
+            customUrl = legacyUrl;
+          }
+          legacyNeedsClearing = true;
+        }
         set({
           theme: ui.theme,
           onboardingCompleted: ui.onboardingCompleted,
           showSystemComponents: ui.showSystemComponents ?? false,
+          remoteCatalogUrl: legacyNeedsClearing ? '' : legacyUrl,
+          customCatalogUrl: customUrl,
+          defaultCatalogEnabled: ui.defaultCatalogEnabled ?? true,
           uiConfigLoaded: true,
         });
+        if (legacyNeedsClearing) {
+          void persistUiConfig(useInstallStore.getState());
+        }
       } catch {
         set({ uiConfigLoaded: true });
         // Ignore outside Tauri webview
+      }
+
+      // Load each source's persisted cache independently. A broken cache is
+      // logged and ignored — the built-in catalog always remains.
+      await get().loadCachedCatalog('default');
+      await get().loadCachedCatalog('custom');
+
+      // Background refresh of the enabled remote sources, throttled to once
+      // every few hours per source. Failures keep the cached/built-in
+      // catalog (fetchCatalogSource logs them).
+      const throttled = (source: 'default' | 'custom', lastRefreshed: number | null) =>
+        Date.now() - (lastRefreshed ?? 0) < CATALOG_REFETCH_THROTTLE_MS;
+      const schedule: Array<'default' | 'custom'> = [];
+      if (
+        get().defaultCatalogEnabled &&
+        !throttled('default', get().defaultCatalogLastRefreshed)
+      ) {
+        schedule.push('default');
+      }
+      if (get().customCatalogUrl && !throttled('custom', get().customCatalogLastRefreshed)) {
+        schedule.push('custom');
+      }
+      if (schedule.length > 0) {
+        setTimeout(() => {
+          for (const source of schedule) {
+            void useInstallStore.getState().fetchCatalogSource(source, { silent: true });
+          }
+        }, 5000);
       }
 
       // Load update-management prefs (schedule, modes, overrides) before the
@@ -803,7 +1201,20 @@ export const useInstallStore = create<InstallState>((set, get) => {
         // catalog id, so those need a phase entry too.
         const catalogIds = new Set<string>();
 
-        for (const item of res.apps) {
+        for (let item of res.apps) {
+          // Stage 3a: generated apps are not in the embedded Rust catalog, so
+          // the native scan can't match them. Annotate rows whose winget id
+          // equals a merged-catalog wingetId so display (name/tagline/icon)
+          // comes from the generated entry. matchedBy is left untouched —
+          // these rows keep no catalog-driven upgrade actions.
+          if (!item.catalogId && item.id) {
+            const genMatch = get().mergedCatalog.find(
+              app => app.wingetId?.toLowerCase() === item.id.toLowerCase()
+            );
+            if (genMatch) {
+              item = { ...item, catalogId: genMatch.id };
+            }
+          }
           map[item.appId] = item;
           const cur = nextPhases[item.appId];
           if (!cur || cur === 'idle' || cur === 'error') {

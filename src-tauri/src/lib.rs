@@ -2,7 +2,7 @@ mod catalog;
 mod commands;
 mod state;
 
-use commands::{ai, audit, launcher, winget};
+use commands::{ai, audit, catalog_sync, launcher, winget};
 use state::AppState;
 use tauri::{
     menu::{Menu, MenuItem},
@@ -180,6 +180,9 @@ pub fn run() {
             ai::test_ai_connection,
             ai::ai_analyze_app,
             ai::ai_search_apps,
+            catalog_sync::fetch_remote_catalog,
+            catalog_sync::read_remote_catalog_cache,
+            catalog_sync::write_remote_catalog_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

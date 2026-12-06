@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
+import { CloudDownload, Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { useInstallStore } from '../store/installStore';
 import type { ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
@@ -88,6 +88,39 @@ export default function SettingsView() {
       setAutostartBusy(false);
     }
   }
+
+  // Catalog section: one row per source, each with its own status.
+  const mergedCatalog = useInstallStore(s => s.mergedCatalog);
+  const setCustomCatalogUrl = useInstallStore(s => s.setCustomCatalogUrl);
+  const setDefaultCatalogEnabled = useInstallStore(s => s.setDefaultCatalogEnabled);
+  const refreshCatalog = useInstallStore(s => s.refreshCatalog);
+  const catalogRefreshing = useInstallStore(s => s.catalogRefreshing);
+  const defaultCatalog = useInstallStore(s => s.defaultCatalog);
+  const defaultCatalogEnabled = useInstallStore(s => s.defaultCatalogEnabled);
+  const defaultCatalogLastRefreshed = useInstallStore(s => s.defaultCatalogLastRefreshed);
+  const customCatalog = useInstallStore(s => s.customCatalog);
+  const customCatalogUrl = useInstallStore(s => s.customCatalogUrl);
+  const customCatalogLastRefreshed = useInstallStore(s => s.customCatalogLastRefreshed);
+
+  // Draft bound to the custom URL input; persisted on blur / Enter.
+  const [urlDraft, setUrlDraft] = useState(customCatalogUrl);
+  const [urlDirty, setUrlDirty] = useState(false);
+  useEffect(() => {
+    if (!urlDirty) setUrlDraft(customCatalogUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customCatalogUrl]);
+
+  async function applyCatalogUrl() {
+    if (!urlDirty) return;
+    await setCustomCatalogUrl(urlDraft);
+    setUrlDirty(false);
+  }
+
+  const builtinCount = mergedCatalog.filter(
+    app => !app.source || app.source === 'curated' || app.source === 'built-in'
+  ).length;
+  const refreshedLabel = (ts: number | null) =>
+    ts ? new Date(ts).toLocaleString() : 'Not fetched yet';
 
   function handleModeClick(mode: UpdateMode) {
     if (mode === 'autoUpdate' && updatePrefs.defaultMode !== 'autoUpdate') {
@@ -276,6 +309,127 @@ export default function SettingsView() {
             className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
           />
         </label>
+      </div>
+
+      {/* Catalog: built-in + default hosted + custom sources */}
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2">
+            <CloudDownload size={15} className="text-ink/[0.6]" strokeWidth={1.75} />
+            <h2 className="text-sm font-semibold text-ink">Catalog</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshCatalog()}
+            disabled={catalogRefreshing}
+            title="Download and merge every enabled remote catalog now"
+            className="
+              h-8 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5
+              bg-overlay/[0.06] text-ink/80 border border-overlay/[0.1]
+              hover:bg-overlay/[0.12] hover:text-ink disabled:opacity-40
+              transition-all duration-150 flex-shrink-0
+            "
+          >
+            <RefreshCw
+              size={12}
+              strokeWidth={2}
+              className={catalogRefreshing ? 'animate-spin-cw' : ''}
+            />
+            {catalogRefreshing ? 'Refreshing…' : 'Refresh catalog'}
+          </button>
+        </div>
+
+        <p className="text-xs text-muted mb-4">
+          Apps are merged from the sources below — earlier ones win when two
+          offer the same app. If a remote source fails to load, its cached apps
+          (or none) are used and the app keeps working from the built-in
+          catalog. Generated apps install only through WinGet.
+        </p>
+
+        {/* Built-in source */}
+        <div className="flex items-center justify-between gap-4 px-3.5 py-3 rounded-xl bg-inset border border-overlay/[0.08] mb-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-ink">Built-in</div>
+            <div className="text-[11px] text-muted mt-0.5">
+              {builtinCount} app{builtinCount !== 1 ? 's' : ''} · bundled with GetX
+            </div>
+          </div>
+          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-overlay/[0.06] text-ink/50 border border-overlay/[0.08] flex-shrink-0">
+            Always on
+          </span>
+        </div>
+
+        {/* Default hosted source */}
+        <div className="flex items-center justify-between gap-4 px-3.5 py-3 rounded-xl bg-inset border border-overlay/[0.08] mb-2">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-ink">Default catalog</div>
+            <div className="text-[11px] text-muted mt-0.5 truncate">
+              {defaultCatalogEnabled
+                ? `${defaultCatalog.length} app${defaultCatalog.length !== 1 ? 's' : ''} · refreshed ${refreshedLabel(defaultCatalogLastRefreshed)}`
+                : 'Turned off'}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={defaultCatalogEnabled}
+            onChange={e => void setDefaultCatalogEnabled(e.target.checked)}
+            aria-label="Fetch the default hosted catalog"
+            title="Fetch the default hosted catalog in the background"
+            className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
+          />
+        </div>
+
+        {/* Custom source */}
+        <div className="px-3.5 py-3 rounded-xl bg-inset border border-overlay/[0.08]">
+          <div className="flex items-center justify-between gap-3 mb-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-ink">Custom catalog</div>
+              <div className="text-[11px] text-muted mt-0.5">
+                {customCatalogUrl
+                  ? `${customCatalog.length} app${customCatalog.length !== 1 ? 's' : ''} · refreshed ${refreshedLabel(customCatalogLastRefreshed)}`
+                  : 'No URL set'}
+              </div>
+            </div>
+            {customCatalogUrl && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUrlDraft('');
+                  setUrlDirty(false);
+                  void setCustomCatalogUrl('');
+                }}
+                title="Remove the custom catalog URL and its apps"
+                className="
+                  h-7 px-3 rounded-full text-[11px] font-medium flex-shrink-0
+                  text-ink/50 hover:text-dangerAccent hover:bg-dangerAccent/10
+                  border border-transparent hover:border-dangerAccent/20 transition-colors
+                "
+              >
+                Remove
+              </button>
+            )}
+          </div>
+          <input
+            type="text"
+            value={urlDraft}
+            onChange={e => {
+              setUrlDraft(e.target.value);
+              setUrlDirty(true);
+            }}
+            onBlur={() => void applyCatalogUrl()}
+            onKeyDown={e => {
+              if (e.key === 'Enter') void applyCatalogUrl();
+            }}
+            placeholder="https://example.com/catalog.generated.json"
+            className="w-full h-9 px-3 rounded-xl bg-surface border border-overlay/[0.08] font-mono text-xs text-ink placeholder:text-ink/25 focus:outline-none focus:border-accent"
+          />
+        </div>
+
+        <p className="text-[11px] text-muted mt-3">
+          <span className="font-semibold text-ink/80">{mergedCatalog.length} apps loaded</span>{' '}
+          (built-in {builtinCount} · default {defaultCatalogEnabled ? defaultCatalog.length : 0} ·
+          custom {customCatalog.length}).
+        </p>
       </div>
 
       {/* Onboarding */}

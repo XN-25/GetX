@@ -5,6 +5,7 @@ export type AppCategory =
   | 'Privacy'
   | 'Utilities'
   | 'AI & ML'
+  | 'Other'
   | 'WinGet';
 
 export type SafetyStatus = 'Verified Safe' | 'Safe';
@@ -41,6 +42,16 @@ export interface CatalogApp {
   description?: string;
   screenshots?: string[];
   isWingetResult?: boolean;
+  /** Optional Stage 3a metadata (filled by scripts/build-catalog.mjs). */
+  license?: string;
+  tags?: string[];
+  /** Newest version known from the winget-pkgs manifest / GitHub release. */
+  latestVersion?: string;
+  /** ISO 8601 timestamp of when the metadata was last refreshed upstream. */
+  updatedAt?: string;
+  /** Where the entry came from: the bundled curated list, a bundled or
+   *  remote generated one ('built-in'), or the default/custom hosted one. */
+  source?: 'curated' | 'built-in' | 'default' | 'custom';
 }
 
 export type AppCatalogItem = CatalogApp;
@@ -166,6 +177,12 @@ export interface UiConfig {
   onboardingCompleted: boolean;
   /** Installed list: show runtimes/SDKs/MSIX system packages (default off). */
   showSystemComponents: boolean;
+  /** Legacy single remote catalog URL — read once for Stage 3 migration, then cleared. */
+  remoteCatalogUrl: string;
+  /** Optional user-entered remote catalog URL (custom source). */
+  customCatalogUrl: string;
+  /** Whether the default hosted catalog is fetched/merged (default on). */
+  defaultCatalogEnabled: boolean;
 }
 
 /** How often the background update scan runs. */

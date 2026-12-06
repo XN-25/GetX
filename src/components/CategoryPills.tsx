@@ -8,6 +8,7 @@ export const ALL_CATEGORIES: (AppCategory | 'All')[] = [
   'Privacy',
   'Utilities',
   'AI & ML',
+  'Other',
 ];
 
 interface CategoryPillsProps {

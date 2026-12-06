@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BookmarkPlus, Package, Search, Sparkles } from 'lucide-react';
-import catalogData from '../data/catalog.json';
 import { STARTER_PACKS } from '../data/packs';
 import type {
   AiRecommendation,
   AiSearchResponse,
   AppCategory,
-  CatalogApp,
   WingetSearchResult,
 } from '../types/catalog';
 import type { CustomPack } from '../utils/shareCodec';
@@ -20,8 +18,6 @@ import AppDetailView from '../components/AppDetailView';
 import AppIcon from '../components/AppIcon';
 import GetButton from '../components/GetButton';
 import { useInstallStore } from '../store/installStore';
-
-const catalog = catalogData as CatalogApp[];
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
@@ -43,6 +39,8 @@ export default function DiscoverView() {
   const aiConfigError = useInstallStore(s => s.aiConfigError);
   const setAiSettingsOpen = useInstallStore(s => s.setAiSettingsOpen);
   const pushToast = useInstallStore(s => s.pushToast);
+  // Stage 3a: curated + generated apps merged (curated wins on conflicts).
+  const catalog = useInstallStore(s => s.mergedCatalog);
 
   const [wingetResults, setWingetResults] = useState<WingetSearchResult[]>([]);
   const [searchingWinget, setSearchingWinget] = useState(false);
@@ -170,24 +168,29 @@ export default function DiscoverView() {
       const matchesSearch =
         !search ||
         app.name.toLowerCase().includes(search.toLowerCase()) ||
-        app.publisher.toLowerCase().includes(search.toLowerCase()) ||
+        (app.publisher ?? '').toLowerCase().includes(search.toLowerCase()) ||
         app.tagline.toLowerCase().includes(search.toLowerCase());
       const matchesCat = category === 'All' || app.category === category;
       return matchesSearch && matchesCat;
     });
-  }, [search, category]);
+  }, [catalog, search, category]);
 
+  // Hero rows stay curated-only: generated apps appear in search and
+  // category filtering, never in "Better Than the Store" or "Most Downloaded".
   const mostDownloaded = useMemo(
-    () => [...filtered].sort((a, b) => b.downloadCount - a.downloadCount),
+    () =>
+      filtered
+        .filter(app => !app.source || app.source === 'curated')
+        .sort((a, b) => (b.downloadCount ?? 0) - (a.downloadCount ?? 0)),
     [filtered]
   );
 
   const betterThanStore = useMemo(
     () =>
-      catalog
-        .filter(a => a.storeVersionsBehind > 0)
-        .sort((a, b) => b.storeVersionsBehind - a.storeVersionsBehind),
-    []
+      catalog.filter(
+        a => (!a.source || a.source === 'curated') && a.storeVersionsBehind > 0
+      ),
+    [catalog]
   );
 
   const isSearching = search !== '' || category !== 'All';
@@ -302,7 +305,7 @@ export default function DiscoverView() {
                   }`}
                 >
                 <SectionTitle>
-                  {filtered.length} curated result{filtered.length !== 1 ? 's' : ''}
+                  {filtered.length} result{filtered.length !== 1 ? 's' : ''}
                   {category !== 'All' ? ` in ${category}` : ''}
                 </SectionTitle>
                 {filtered.length === 0 ? (
@@ -311,7 +314,7 @@ export default function DiscoverView() {
                       <Search size={22} className="text-ink/30" />
                     </div>
                     <p className="text-ink/40 text-sm">
-                      No curated apps found for &ldquo;{search}&rdquo;
+                      No apps found for &ldquo;{search}&rdquo;
                     </p>
                   </div>
                 ) : (

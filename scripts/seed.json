@@ -1,0 +1,9 @@
+{
+  "apps": [
+    { "wingetId": "OpenAI.ChatGPT", "category": "AI" },
+    { "wingetId": "Anthropic.Claude", "category": "AI" },
+    { "wingetId": "ElementLabs.LMStudio", "category": "AI" },
+    { "wingetId": "Ollama.Ollama", "category": "AI" },
+    { "wingetId": "Jan.Jan", "category": "AI" }
+  ]
+}

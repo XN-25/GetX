@@ -131,6 +131,21 @@ pub struct UiConfig {
     /// Installed list: show runtimes/SDKs/MSIX system packages (default off).
     #[serde(default)]
     pub show_system_components: bool,
+    /// Legacy single remote catalog URL (Stage 3a). Kept only so the Stage 3
+    /// multi-source migration can read and clear it; new code uses
+    /// `custom_catalog_url`.
+    #[serde(default)]
+    pub remote_catalog_url: String,
+    /// Optional user-entered remote catalog URL (Stage 3, custom source).
+    #[serde(default)]
+    pub custom_catalog_url: String,
+    /// Whether the default hosted catalog is fetched/merged (default on).
+    #[serde(default = "default_true")]
+    pub default_catalog_enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for UiConfig {
@@ -139,6 +154,9 @@ impl Default for UiConfig {
             theme: "system".to_string(),
             onboarding_completed: false,
             show_system_components: false,
+            remote_catalog_url: String::new(),
+            custom_catalog_url: String::new(),
+            default_catalog_enabled: true,
         }
     }
 }
@@ -676,6 +694,9 @@ mod tests {
             theme: "light".to_string(),
             onboarding_completed: true,
             show_system_components: false,
+            remote_catalog_url: String::new(),
+            custom_catalog_url: String::new(),
+            default_catalog_enabled: true,
         };
         let out: serde_json::Value = serde_json::to_value(&state).expect("serialize");
 

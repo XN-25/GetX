@@ -195,6 +195,14 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
           <h1 className="text-3xl font-bold text-ink leading-tight">{app.name}</h1>
           <p className="text-muted text-sm mt-1">{publisherDisplay}</p>
           <p className="text-ink/50 text-sm mt-2 leading-relaxed">{app.tagline}</p>
+          {app.source === 'custom' && (
+            <span
+              className="inline-flex items-center mt-2 px-2 py-0.5 rounded-full text-[10px] font-medium bg-overlay/[0.06] text-ink/50 border border-overlay/[0.08]"
+              title="This app comes from the custom catalog URL set in Settings"
+            >
+              From your custom catalog
+            </span>
+          )}
         </div>
         <div className="flex-shrink-0 mt-1 flex items-center gap-2">
           <button
