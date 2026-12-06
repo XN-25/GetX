@@ -17,9 +17,10 @@ import {
   Sparkles,
   Store,
   X,
+  Zap,
 } from 'lucide-react';
-import { useInstallStore } from '../store/installStore';
-import type { AiAppAnalysis, CatalogApp, WingetPackageDetails } from '../types/catalog';
+import { useInstallStore, UPDATE_MODE_LABELS, resolveUpdateMode } from '../store/installStore';
+import type { AiAppAnalysis, CatalogApp, UpdateMode, WingetPackageDetails } from '../types/catalog';
 import AppIcon from './AppIcon';
 import GetButton from './GetButton';
 
@@ -71,6 +72,9 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
   const setSelectedApp = useInstallStore(s => s.setSelectedApp);
   const setActiveNav = useInstallStore(s => s.setActiveNav);
   const pushToast = useInstallStore(s => s.pushToast);
+  const updatePrefs = useInstallStore(s => s.updatePrefs);
+  const setAppUpdateMode = useInstallStore(s => s.setAppUpdateMode);
+  const isInstalled = useInstallStore(s => Boolean(s.installedApps[app.id]));
 
   const [wingetDetails, setWingetDetails] = useState<WingetPackageDetails | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
@@ -235,6 +239,40 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
         <MetaItem label="Architecture" value={app.arch} />
         <MetaItem label="Package Size" value={app.size} />
       </div>
+
+      {/* Update mode override (only meaningful for installed apps) */}
+      {isInstalled && (
+        <div className="mx-8 mt-3 flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-overlay/[0.08]" style={{ background: 'var(--card-raised)' }}>
+          <Zap size={13} className="text-ink/40 flex-shrink-0" strokeWidth={1.75} />
+          <span className="text-xs text-muted flex-1">
+            Update mode{' '}
+            <span className="text-ink/60">
+              (currently {UPDATE_MODE_LABELS[resolveUpdateMode(updatePrefs, app.id)]})
+            </span>
+          </span>
+          <select
+            value={updatePrefs.perApp[app.id] ?? 'global'}
+            onChange={e => {
+              const v = e.target.value;
+              void setAppUpdateMode(app.id, v === 'global' ? null : (v as UpdateMode));
+            }}
+            aria-label={`Update mode for ${app.name}`}
+            className="
+              h-8 pl-2.5 pr-6 rounded-full text-xs font-medium
+              bg-surface text-ink/70 border border-overlay/[0.1]
+              hover:border-overlay/20 cursor-pointer flex-shrink-0
+              focus:outline-none
+            "
+          >
+            <option value="global">
+              Use global ({UPDATE_MODE_LABELS[updatePrefs.defaultMode]})
+            </option>
+            <option value="notify">{UPDATE_MODE_LABELS.notify}</option>
+            <option value="autoUpdate">{UPDATE_MODE_LABELS.autoUpdate}</option>
+            <option value="never">{UPDATE_MODE_LABELS.never}</option>
+          </select>
+        </div>
+      )}
 
       {/* About & Metadata */}
       <div

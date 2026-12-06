@@ -1,0 +1,196 @@
+import { useEffect, useRef } from 'react';
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from '@tauri-apps/plugin-notification';
+import { resolveUpdateMode, useInstallStore, type BatchSummary } from '../store/installStore';
+import type { AppUpdateInfo } from '../types/catalog';
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+const SEVEN_DAYS_MS = 7 * ONE_DAY_MS;
+/** How often the running app re-checks whether a daily/weekly scan is overdue. */
+const TICK_MS = 10 * 60 * 1000;
+/** Maximum auto-update attempts per app version: initial try + one retry. */
+const MAX_AUTO_ATTEMPTS_PER_VERSION = 2;
+
+async function ensureNotificationPermission(): Promise<boolean> {
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) {
+      const perm = await requestPermission();
+      granted = perm === 'granted';
+    }
+    return granted;
+  } catch {
+    return false;
+  }
+}
+
+function autoUpdateAllowed(
+  attempts: Record<string, { version: string; attempts: number }>,
+  appId: string,
+  version: string
+): boolean {
+  const entry = attempts[appId];
+  if (!entry || entry.version !== version) return true;
+  return entry.attempts < MAX_AUTO_ATTEMPTS_PER_VERSION;
+}
+
+/**
+ * Stage 2 background update scanner.
+ *
+ * Runs inside the webview, so it keeps ticking while the window is hidden to
+ * the tray as long as the process is alive. Scheduling is driven by the
+ * persisted `lastAutoScanAt` stamp: a daily/weekly scan that came due while
+ * the app was closed runs on the next launch or on the next overdue tick.
+ *
+ * Safety rules:
+ *  - manual schedule => never scans;
+ *  - scans only when the install/update queue is idle;
+ *  - never installs unless an app's resolved mode is autoUpdate;
+ *  - failed auto-updates retry at most once per detected version;
+ *  - notifications fire once per (app, version) pair, never repeated.
+ */
+export function useAutoUpdateScanner() {
+  const initialized = useInstallStore(s => s.initialized);
+  const updatePrefsLoaded = useInstallStore(s => s.updatePrefsLoaded);
+  const batchSummary = useInstallStore(s => s.batchSummary);
+
+  const scanningRef = useRef(false);
+  const lastNotifiedBatchId = useRef<string | null>(null);
+
+  async function runScheduledScan() {
+    const store = useInstallStore.getState();
+    if (scanningRef.current) return;
+    if (!store.isQueueIdle()) return;
+    if (store.batchSummary?.running) return;
+
+    const prefs = store.updatePrefs;
+    if (prefs.schedule === 'manual') return;
+
+    const now = Date.now();
+    if (prefs.schedule === 'daily' || prefs.schedule === 'weekly') {
+      const threshold = prefs.schedule === 'daily' ? ONE_DAY_MS : SEVEN_DAYS_MS;
+      const elapsed = now - (prefs.lastAutoScanAt ?? 0);
+      if (prefs.lastAutoScanAt !== null && elapsed < threshold) return;
+    }
+
+    scanningRef.current = true;
+    try {
+      await store.checkUpdates({ force: true });
+      const after = useInstallStore.getState();
+      if (after.updatesError) {
+        // Scan failed: leave lastAutoScanAt untouched so the next tick retries
+        // instead of waiting a full interval.
+        return;
+      }
+
+      const updateList = Object.values(after.updates);
+
+      // 1. Notify once per new (appId, version) pair.
+      const newOnes = updateList.filter(
+        item => prefs.notifiedUpdates[item.appId] !== item.availableVersion
+      );
+      if (newOnes.length > 0) {
+        const granted = await ensureNotificationPermission();
+        if (granted) {
+          sendNotification({
+            title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+            body: `${newOnes.map(i => i.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+          });
+        }
+        after.pushToast({
+          message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
+          type: 'info',
+        });
+      }
+
+      // 2. Mark everything currently listed as notified (and prune stale
+      //    entries), regardless of whether a notification was just sent.
+      const notified: Record<string, string> = {};
+      for (const item of updateList) {
+        notified[item.appId] = item.availableVersion;
+      }
+
+      // 3. Auto-update only apps whose resolved mode is autoUpdate, and only
+      //    versions that have not already exhausted their retry budget.
+      const candidates: AppUpdateInfo[] = updateList.filter(item => {
+        if (resolveUpdateMode(after.updatePrefs, item.appId) !== 'autoUpdate') return false;
+        return autoUpdateAllowed(after.updatePrefs.autoUpdateAttempts, item.appId, item.availableVersion);
+      });
+
+      const versions: Record<string, string> = {};
+      for (const item of candidates) {
+        versions[item.appId] = item.availableVersion;
+      }
+
+      await after.markUpdatesNotified(notified);
+      await after.recordAutoScan();
+
+      if (candidates.length > 0) {
+        // enqueueAutoUpdates re-checks that the queue is still idle and never
+        // runs while another batch is active; if it defers, the next tick
+        // retries (notifiedUpdates does not gate auto-updating).
+        useInstallStore.getState().enqueueAutoUpdates(
+          candidates.map(item => ({
+            appId: item.appId,
+            wingetId: item.id,
+            name: item.name,
+          })),
+          versions
+        );
+      }
+    } catch {
+      // Ignore: a later tick retries.
+    } finally {
+      scanningRef.current = false;
+    }
+  }
+
+  // Launch check + overdue re-checks while running (also while hidden to tray).
+  useEffect(() => {
+    if (!initialized || !updatePrefsLoaded) return;
+
+    const timer = setTimeout(() => {
+      void runScheduledScan();
+    }, 4000);
+    const interval = setInterval(() => {
+      void runScheduledScan();
+    }, TICK_MS);
+
+    return () => {
+      clearTimeout(timer);
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialized, updatePrefsLoaded]);
+
+  // One summary notification per finished auto-update batch (manual batches
+  // show their summary in the in-app banner instead).
+  useEffect(() => {
+    if (!batchSummary || !batchSummary.auto || batchSummary.running) return;
+    const summary = batchSummary as BatchSummary;
+    const batchId = `${summary.completed}-${summary.failed.length}-${summary.succeeded.length}`;
+    if (lastNotifiedBatchId.current === batchId) return;
+    lastNotifiedBatchId.current = batchId;
+
+    const parts: string[] = [];
+    if (summary.succeeded.length > 0) {
+      parts.push(`${summary.succeeded.length} app${summary.succeeded.length === 1 ? '' : 's'} updated`);
+    }
+    if (summary.failed.length > 0) {
+      parts.push(`${summary.failed.length} failed`);
+    }
+    if (parts.length === 0) return;
+
+    void ensureNotificationPermission().then(granted => {
+      if (granted) {
+        sendNotification({
+          title: 'GetX auto-update finished',
+          body: parts.join(', ') + '.',
+        });
+      }
+    });
+  }, [batchSummary]);
+}

@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw, Zap } from 'lucide-react';
 import catalogData from '../data/catalog.json';
-import { useInstallStore } from '../store/installStore';
-import type { CatalogApp } from '../types/catalog';
+import { UPDATE_MODE_LABELS, resolveUpdateMode, useInstallStore } from '../store/installStore';
+import type { CatalogApp, UpdateMode } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
+import BatchSummaryBanner from '../components/BatchSummaryBanner';
 
 const catalog = catalogData as CatalogApp[];
 
@@ -15,10 +16,15 @@ export default function UpdatesView() {
   const progress = useInstallStore(s => s.progress);
   const activeJob = useInstallStore(s => s.activeJob);
   const queueLength = useInstallStore(s => s.queue.length);
+  const batchSummary = useInstallStore(s => s.batchSummary);
+  const updatePrefs = useInstallStore(s => s.updatePrefs);
   const checkUpdates = useInstallStore(s => s.checkUpdates);
   const upgradeApp = useInstallStore(s => s.upgradeApp);
-  const updateAll = useInstallStore(s => s.updateAll);
+  const updateSelected = useInstallStore(s => s.updateSelected);
+  const setAppUpdateMode = useInstallStore(s => s.setAppUpdateMode);
   const cancelInstall = useInstallStore(s => s.cancelInstall);
+
+  const [selected, setSelected] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     // Automatic check on tab mount — gated by the 5-minute staleness window
@@ -27,9 +33,42 @@ export default function UpdatesView() {
   }, [checkUpdates]);
 
   const updateList = Object.values(updates);
-  // A batch (or any queued install) is already running: block "Update All"
-  // so a second click can't enqueue duplicate upgrade jobs.
-  const batchRunning = activeJob !== null || queueLength > 0;
+  // A batch (or any queued install) is already running: block "Update All" /
+  // "Update selected" so a second click can't enqueue duplicate upgrade jobs.
+  const batchRunning =
+    activeJob !== null || queueLength > 0 || (batchSummary?.running ?? false);
+
+  // Drop selections that no longer correspond to a pending update.
+  const effectiveSelected = useMemo(
+    () => new Set([...selected].filter(id => id in updates)),
+    [selected, updates]
+  );
+  const selectedCount = effectiveSelected.size;
+  const allSelected = updateList.length > 0 && selectedCount === updateList.length;
+
+  function toggleSelected(appId: string) {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(appId)) {
+        next.delete(appId);
+      } else {
+        next.add(appId);
+      }
+      return next;
+    });
+  }
+
+  function toggleAll() {
+    setSelected(allSelected ? new Set() : new Set(updateList.map(i => i.appId)));
+  }
+
+  function updateCheckedApps() {
+    const items = updateList
+      .filter(item => effectiveSelected.has(item.appId))
+      .map(item => ({ appId: item.appId, wingetId: item.id, name: item.name }));
+    updateSelected(items);
+    setSelected(new Set());
+  }
 
   return (
     <div
@@ -68,9 +107,34 @@ export default function UpdatesView() {
             {checkingUpdates ? 'Checking…' : 'Check Now'}
           </button>
 
+          {selectedCount > 0 && (
+            <button
+              onClick={updateCheckedApps}
+              disabled={batchRunning || checkingUpdates}
+              title="Update the selected apps one after another"
+              className="
+                h-8 px-4 rounded-full text-xs font-semibold
+                bg-accent text-ink hover:bg-blue-500 active:scale-95
+                disabled:opacity-50 disabled:cursor-not-allowed
+                transition-all duration-150
+              "
+            >
+              Update selected ({selectedCount})
+            </button>
+          )}
+
           {updateList.length > 0 && (
             <button
-              onClick={updateAll}
+              onClick={() => {
+                updateSelected(
+                  updateList.map(item => ({
+                    appId: item.appId,
+                    wingetId: item.id,
+                    name: item.name,
+                  }))
+                );
+                setSelected(new Set());
+              }}
               disabled={batchRunning || checkingUpdates}
               className="
                 h-8 px-4 rounded-full text-xs font-semibold
@@ -139,6 +203,23 @@ export default function UpdatesView() {
               </button>
             </div>
           )}
+
+          <BatchSummaryBanner />
+
+          {/* Select-all row */}
+          <label className="flex items-center gap-2.5 px-1 pb-1 select-none cursor-pointer w-fit">
+            <input
+              type="checkbox"
+              checked={allSelected}
+              onChange={toggleAll}
+              aria-label="Select all updates"
+              className="h-4 w-4 accent-accent cursor-pointer"
+            />
+            <span className="text-xs text-ink/50">
+              {allSelected ? 'Deselect all' : 'Select all'}
+            </span>
+          </label>
+
           {updateList.map(item => {
             const catalogApp = catalog.find(a => a.id === item.appId);
             const displayName = catalogApp?.name ?? item.name;
@@ -158,11 +239,28 @@ export default function UpdatesView() {
               phase === 'verifying' ||
               phase === 'installing';
 
+            const resolvedMode = resolveUpdateMode(updatePrefs, item.appId);
+            const hasOverride = updatePrefs.perApp[item.appId] !== undefined;
+            const isSelected = effectiveSelected.has(item.appId);
+
             return (
               <div
                 key={item.appId}
-                className="cv-row flex items-center gap-4 p-4 rounded-2xl bg-elevated border border-overlay/[0.08]"
+                className={`cv-row flex items-center gap-4 p-4 rounded-2xl bg-elevated border transition-colors ${
+                  isSelected
+                    ? 'border-accent/40'
+                    : 'border-overlay/[0.08]'
+                }`}
               >
+                <input
+                  type="checkbox"
+                  checked={isSelected}
+                  onChange={() => toggleSelected(item.appId)}
+                  disabled={isWorking || phase === 'queued'}
+                  aria-label={`Select ${displayName} for update`}
+                  className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
+                />
+
                 <AppIcon
                   appId={item.appId}
                   appName={displayName}
@@ -180,6 +278,18 @@ export default function UpdatesView() {
                     <h3 className="text-sm font-semibold text-ink truncate">
                       {displayName}
                     </h3>
+                    {resolvedMode === 'autoUpdate' && (
+                      <span
+                        title="This app updates automatically when a new version is detected"
+                        className="
+                          inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold
+                          bg-accent/15 text-accent border border-accent/30 flex-shrink-0
+                        "
+                      >
+                        <Zap size={9} strokeWidth={2.5} />
+                        Auto
+                      </span>
+                    )}
                     {!catalogApp && (
                       <span className="text-[10px] font-mono text-ink/35 truncate">
                         {item.id}
@@ -194,6 +304,33 @@ export default function UpdatesView() {
                     </span>
                   </div>
                 </div>
+
+                {/* Per-app update mode override */}
+                <select
+                  value={hasOverride ? updatePrefs.perApp[item.appId] : 'global'}
+                  onChange={e => {
+                    const v = e.target.value;
+                    void setAppUpdateMode(
+                      item.appId,
+                      v === 'global' ? null : (v as UpdateMode)
+                    );
+                  }}
+                  title={`Update mode: ${UPDATE_MODE_LABELS[resolvedMode]}`}
+                  aria-label={`Update mode for ${displayName}`}
+                  className="
+                    h-8 pl-2.5 pr-6 rounded-full text-xs font-medium
+                    bg-surface text-ink/70 border border-overlay/[0.1]
+                    hover:border-overlay/20 cursor-pointer flex-shrink-0
+                    focus:outline-none
+                  "
+                >
+                  <option value="global">
+                    Use global ({UPDATE_MODE_LABELS[updatePrefs.defaultMode]})
+                  </option>
+                  <option value="notify">{UPDATE_MODE_LABELS.notify}</option>
+                  <option value="autoUpdate">{UPDATE_MODE_LABELS.autoUpdate}</option>
+                  <option value="never">{UPDATE_MODE_LABELS.never}</option>
+                </select>
 
                 {phase === 'queued' ? (
                   <button

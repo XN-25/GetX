@@ -149,6 +149,8 @@ pub fn run() {
             audit::save_ui_config,
             audit::get_cached_safety_audit,
             audit::run_safety_audit,
+            audit::get_update_prefs,
+            audit::save_update_prefs,
             ai::get_ai_config,
             ai::save_ai_config,
             ai::check_ai_config_health,

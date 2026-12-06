@@ -61,14 +61,31 @@ export interface WingetStatus {
 }
 
 export interface InstalledAppInfo {
+  /** Store/phase key: catalog id for exact-ID matches, else the item's own id. */
   appId: string;
+  /** Real WinGet id, or a stable synthetic id `local:<normalized name>`. */
   id: string;
   name: string;
   installedVersion: string;
+  /** From winget's Available column; empty for non-winget rows. */
+  availableVersion: string;
   installMethod: string;
+  /** "winget" | "msstore" | "Local PC" | "GetX Portable" */
   source: string;
   isCurated: boolean;
   isPortable: boolean;
+  /** Set when the item matched a catalog app. */
+  catalogId: string | null;
+  /** "id" (upgrades allowed) or "name" (never upgraded via the catalog id). */
+  matchedBy: 'id' | 'name' | null;
+  /** Runtimes/SDKs/drivers/KB noise — hidden behind a toggle by default. */
+  isSystem: boolean;
+}
+
+export interface InstalledScanResult {
+  apps: InstalledAppInfo[];
+  /** Set when winget failed but the registry succeeded. */
+  warning: string | null;
 }
 
 export interface AppUpdateInfo {
@@ -147,6 +164,32 @@ export type ThemePreference = 'system' | 'dark' | 'light';
 export interface UiConfig {
   theme: ThemePreference;
   onboardingCompleted: boolean;
+}
+
+/** How often the background update scan runs. */
+export type UpdateSchedule = 'manual' | 'daily' | 'weekly' | 'onLaunch';
+
+/**
+ * Update policy for an app. `notify` scans and notifies but never installs,
+ * `autoUpdate` installs without asking, `never` skips automatic handling.
+ */
+export type UpdateMode = 'notify' | 'autoUpdate' | 'never';
+
+export interface AutoUpdateAttempt {
+  version: string;
+  attempts: number;
+}
+
+/** Mirrors the `updates` section of the Rust-side audit_state.json. */
+export interface UpdatePrefs {
+  schedule: UpdateSchedule;
+  defaultMode: UpdateMode;
+  lastAutoScanAt: number | null;
+  perApp: Record<string, UpdateMode>;
+  /** appId -> version already covered by a notification (no repeats). */
+  notifiedUpdates: Record<string, string>;
+  /** appId -> auto-update attempts per version (retry at most once). */
+  autoUpdateAttempts: Record<string, AutoUpdateAttempt>;
 }
 
 export interface AiConfig {

@@ -18,6 +18,7 @@ import UpdatesView from './views/UpdatesView';
 import InstalledView from './views/InstalledView';
 import SettingsView from './views/SettingsView';
 import { useReminderScheduler } from './hooks/useReminderScheduler';
+import { useAutoUpdateScanner } from './hooks/useAutoUpdateScanner';
 import { useInstallStore, type NavSection } from './store/installStore';
 import { decodeShareInput } from './utils/shareCodec';
 
@@ -115,6 +116,7 @@ export default function App() {
   }, [openImportModal, pushToast]);
 
   useReminderScheduler();
+  useAutoUpdateScanner();
 
   const showWingetBanner =
     wingetStatus !== null && !wingetStatus.available && !wingetBannerDismissed;

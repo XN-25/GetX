@@ -61,6 +61,54 @@ pub struct SafetyAuditReport {
     pub apps: Vec<AppAuditEntry>,
 }
 
+/// Update-management preferences (Stage 2): scan schedule, global update
+/// mode, per-app overrides and bookkeeping for notification de-duplication
+/// and auto-update retry limits. Stored in the same audit_state.json; saves
+/// read-modify-write so theme, onboarding, audit and reminder data survive.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePrefs {
+    /// "manual" | "daily" | "weekly" | "onLaunch"
+    pub schedule: String,
+    /// "notify" | "autoUpdate" | "never"
+    pub default_mode: String,
+    pub last_auto_scan_at: Option<i64>,
+    /// Per-app override of `default_mode`, keyed by app id. Removed when the
+    /// app is uninstalled so the file does not collect stale entries.
+    #[serde(default)]
+    pub per_app: HashMap<String, String>,
+    /// appId -> version already covered by a notification; prevents repeating
+    /// the same update notification on every scan.
+    #[serde(default)]
+    pub notified_updates: HashMap<String, String>,
+    /// appId -> auto-update attempts for the version in `version`. Lets an
+    /// auto-update retry at most once per newly detected version.
+    #[serde(default)]
+    pub auto_update_attempts: HashMap<String, AutoUpdateAttempt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoUpdateAttempt {
+    pub version: String,
+    pub attempts: u32,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self {
+            // Defaults for new and existing users: nothing installs or scans
+            // until the user opts in; schedule is checked on every launch.
+            schedule: "onLaunch".to_string(),
+            default_mode: "notify".to_string(),
+            last_auto_scan_at: None,
+            per_app: HashMap::new(),
+            notified_updates: HashMap::new(),
+            auto_update_attempts: HashMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct AuditStateFile {
@@ -70,6 +118,9 @@ struct AuditStateFile {
     /// read-modify-write so audit data and reminder timestamps are preserved.
     #[serde(default)]
     ui: UiConfig,
+    /// Stage 2 update-management preferences (schedule, modes, overrides).
+    #[serde(default)]
+    updates: UpdatePrefs,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,8 +244,25 @@ pub async fn get_cached_safety_audit() -> Result<Option<SafetyAuditReport>, Stri
 }
 
 #[tauri::command]
+pub async fn get_update_prefs() -> Result<UpdatePrefs, String> {
+    Ok(load_state_file().updates)
+}
+
+#[tauri::command]
+pub async fn save_update_prefs(prefs: UpdatePrefs) -> Result<UpdatePrefs, String> {
+    // Read-modify-write: only the `updates` section changes; theme,
+    // onboarding, reminder settings and the cached audit are untouched.
+    let mut state = load_state_file();
+    state.updates = prefs.clone();
+    save_state_file(&state)?;
+    Ok(prefs)
+}
+
+#[tauri::command]
 pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
-    let installed = scan_installed_apps().await?;
+    // The audit only needs the app list; a winget-degradation warning is
+    // irrelevant here (the audit surfaces its own errors).
+    let installed = scan_installed_apps().await?.apps;
     let uninstall_map = tokio::task::spawn_blocking(read_uninstall_registry)
         .await
         .map_err(|e| format!("Registry scan failed: {e}"))?;
@@ -612,5 +680,38 @@ mod tests {
         assert_eq!(out["settings"]["lastUpdateNotifiedAt"], 1_700_000_000);
         assert_eq!(out["settings"]["lastSafetyNotifiedAt"], 1_700_000_001);
         assert_eq!(out["settings"]["minimizeToTray"], true);
+    }
+
+    /// A save_update_prefs write must not wipe theme, onboarding, audit or
+    /// reminder data, and a legacy file without an `updates` section must
+    /// deserialize with the safe defaults (notify + onLaunch).
+    #[test]
+    fn update_prefs_save_preserves_other_sections() {
+        let raw = r#"{
+            "ui": { "theme": "dark", "onboardingCompleted": true },
+            "settings": {
+                "updateReminder": "daily",
+                "safetyReminder": "weekly",
+                "minimizeToTray": true,
+                "lastUpdateNotifiedAt": 1700000000,
+                "lastSafetyNotifiedAt": null
+            }
+        }"#;
+
+        let state: AuditStateFile = serde_json::from_str(raw).expect("parse existing state");
+        assert_eq!(state.updates.schedule, "onLaunch");
+        assert_eq!(state.updates.default_mode, "notify");
+        assert_eq!(state.ui.theme, "dark");
+
+        let mut state = state;
+        state.updates.default_mode = "autoUpdate".to_string();
+        state.updates.per_app.insert("x".to_string(), "never".to_string());
+        let out: serde_json::Value = serde_json::to_value(&state).expect("serialize");
+
+        assert_eq!(out["updates"]["defaultMode"], "autoUpdate");
+        assert_eq!(out["updates"]["perApp"]["x"], "never");
+        assert_eq!(out["ui"]["theme"], "dark");
+        assert_eq!(out["ui"]["onboardingCompleted"], true);
+        assert_eq!(out["settings"]["lastUpdateNotifiedAt"], 1_700_000_000);
     }
 }

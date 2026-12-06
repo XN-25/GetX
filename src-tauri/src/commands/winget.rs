@@ -3,11 +3,13 @@ use crate::commands::portable::{find_exe_in_dir, install_portable, uninstall_por
 use crate::state::{
     emit_progress, no_window_std_cmd, no_window_tokio_cmd, portable_app_dir, timed_output, AppState,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
 use tauri::{AppHandle, State};
 use tokio::io::AsyncReadExt;
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+use winreg::RegKey;
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize)]
@@ -16,19 +18,6 @@ pub struct WingetStatus {
     pub available: bool,
     pub version: Option<String>,
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledAppInfo {
-    pub app_id: String,
-    pub id: String,
-    pub name: String,
-    pub installed_version: String,
-    pub install_method: String,
-    pub source: String,
-    pub is_curated: bool,
-    pub is_portable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -323,13 +312,246 @@ pub async fn cancel_install(
         Err(format!("No active installation for {app_id}"))
     }
 }
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    /// Store/phase key: the catalog id for exact-ID matches, otherwise the
+    /// item's own id (real WinGet id or `local:<name>`).
+    pub app_id: String,
+    /// The real WinGet id, or a stable synthetic id (`local:<normalized name>`)
+    /// when WinGet has none. Never replaced by a different WinGet id.
+    pub id: String,
+    pub name: String,
+    pub installed_version: String,
+    /// Filled from the `Available` column when WinGet knows an upgrade.
+    pub available_version: String,
+    pub install_method: String,
+    /// "winget" | "msstore" | "Local PC" | "GetX Portable"
+    pub source: String,
+    pub is_curated: bool,
+    pub is_portable: bool,
+    /// Set when the item matched a catalog app.
+    pub catalog_id: Option<String>,
+    /// "id" (WinGet id == catalog wingetId, upgrades allowed) or "name"
+    /// (display-name match only, upgrades never offered).
+    pub matched_by: Option<String>,
+    /// Runtimes, redistributables, SDKs, drivers, KB updates — hidden behind
+    /// the Installed tab's "Show system components" toggle.
+    pub is_system: bool,
+}
 
-/// Scans all installed desktop apps via `winget list --source winget` and `%LOCALAPPDATA%\GetX\Apps\`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledScanResult {
+    pub apps: Vec<InstalledAppInfo>,
+    /// Set when winget failed but the registry succeeded: the list is
+    /// registry-based only and the UI should warn.
+    pub warning: Option<String>,
+}
+
+/// One entry from the registry Uninstall keys (a primary detection source).
+#[derive(Debug, Clone)]
+struct RegistryInstallEntry {
+    display_name: String,
+    display_version: String,
+    #[allow(dead_code)]
+    publisher: String,
+    #[allow(dead_code)]
+    install_location: String,
+    /// The registry key name, e.g. `Google Chrome` or a ProductCode GUID.
+    key_name: String,
+}
+
+/// One Store (AppX/MSIX) package. Framework packages are filtered out in the
+/// PowerShell query itself.
+#[derive(Debug, Clone, Deserialize)]
+struct AppxPackageEntry {
+    name: String,
+    #[serde(rename = "PackageFamilyName", alias = "packageFamilyName")]
+    package_family_name: String,
+}
+
+/// Lowercase, whitespace-collapsed normalization for name matching.
+fn normalize_display_name(s: &str) -> String {
+    s.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Lowercase alphanumerics only, for AppX package-name matching.
+fn alnum_key(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+/// Heuristic for runtimes, redistributables, SDKs, drivers, KB updates and
+/// other machine-level noise that should be hidden behind the "Show system
+/// components" toggle by default.
+fn is_system_component(name: &str) -> bool {
+    let l = name.to_lowercase();
+    if l.contains("redistributable") || l.starts_with("microsoft visual c++") {
+        return true;
+    }
+    if l.contains(".net")
+        && (l.contains("runtime")
+            || l.contains("sdk")
+            || l.contains("framework")
+            || l.contains("developer pack")
+            || l.contains("targeting pack"))
+    {
+        return true;
+    }
+    if l.contains("webview2")
+        || l.contains("windows sdk")
+        || l.contains("windows software development kit")
+        || l.contains("feature on demand")
+        || l.contains("driver")
+        || l.contains(" (kb")
+    {
+        return true;
+    }
+    if l.contains("runtime") && (l.starts_with("microsoft") || l.contains("package")) {
+        return true;
+    }
+    l.starts_with("update")
+        || l.starts_with("security update")
+        || l.starts_with("cumulative update")
+}
+
+/// Matches a WinGet row to the catalog: exact wingetId first ("id"), then
+/// normalized display name ("name"). Name-only matches must never drive
+/// upgrades or uninstalls through the catalog id.
+fn match_catalog_for_row(row_id: &str, row_name: &str) -> (Option<&'static CatalogApp>, Option<&'static str>) {
+    if let Some(app) = all_apps().iter().find(|a| {
+        a.winget_id
+            .as_deref()
+            .map(|w| w.eq_ignore_ascii_case(row_id))
+            .unwrap_or(false)
+    }) {
+        return (Some(app), Some("id"));
+    }
+    if let Some(app) = find_catalog_by_name(row_name) {
+        return (Some(app), Some("name"));
+    }
+    (None, None)
+}
+
+/// Matches by normalized display name (exact or "<catalog name> ..." prefix).
+fn find_catalog_by_name(name: &str) -> Option<&'static CatalogApp> {
+    let n = normalize_display_name(name);
+    if n.is_empty() {
+        return None;
+    }
+    all_apps().iter().find(|app| {
+        let target = normalize_display_name(&app.name);
+        n == target || n.starts_with(&format!("{target} "))
+    })
+}
+
+/// Reads the three standard Uninstall hives. Entries without a DisplayName or
+/// with SystemComponent = 1 are skipped.
+fn read_uninstall_entries() -> Vec<RegistryInstallEntry> {
+    let mut results = Vec::new();
+    let hives = [
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ];
+
+    for (root, subkey) in &hives {
+        let hive = RegKey::predef(*root);
+        let Ok(parent) = hive.open_subkey(subkey) else {
+            continue;
+        };
+        for key_name in parent.enum_keys().flatten() {
+            let Ok(app_key) = parent.open_subkey(&key_name) else {
+                continue;
+            };
+            let Ok(display_name) = app_key.get_value::<String, _>("DisplayName") else {
+                continue;
+            };
+            if display_name.trim().is_empty() {
+                continue;
+            }
+            if app_key.get_value::<u32, _>("SystemComponent").ok() == Some(1) {
+                continue;
+            }
+
+            let display_version = app_key
+                .get_value::<String, _>("DisplayVersion")
+                .unwrap_or_default();
+            let publisher = app_key
+                .get_value::<String, _>("Publisher")
+                .unwrap_or_default();
+            let install_location = app_key
+                .get_value::<String, _>("InstallLocation")
+                .unwrap_or_default();
+
+            results.push(RegistryInstallEntry {
+                display_name,
+                display_version,
+                publisher,
+                install_location,
+                key_name,
+            });
+        }
+    }
+    results
+}
+
+/// One best-effort `Get-AppxPackage` call; framework packages are filtered
+/// out in the query. Any failure yields an error the caller degrades on.
+async fn read_appx_packages() -> Result<Vec<AppxPackageEntry>, String> {
+    let script = "@(Get-AppxPackage | Where-Object { -not $_.IsFramework } | Select-Object Name,PackageFamilyName) | ConvertTo-Json -Compress";
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        no_window_tokio_cmd("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output(),
+    )
+    .await
+    .map_err(|_| "AppX scan timed out".to_string())?
+    .map_err(|e| format!("AppX scan failed: {e}"))?;
+
+    if !output.status.success() {
+        return Err("AppX scan failed: PowerShell exited nonzero".to_string());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).map_err(|e| format!("AppX scan parse failed: {e}"))?;
+    // ConvertTo-Json emits a single object for one element, an array otherwise.
+    let items = match value {
+        serde_json::Value::Array(arr) => arr,
+        v @ serde_json::Value::Object(_) => vec![v],
+        _ => Vec::new(),
+    };
+    Ok(items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
+/// Scans every installed app on the PC, UniGetUI-style:
+///
+///   1. `winget list` with no `--source` filter (real WinGet ids; `ARP\...`
+///      pseudo-ids are skipped — the registry covers those apps).
+///   2. Registry Uninstall entries (HKLM, HKLM\WOW6432Node, HKCU), skipping
+///      rows already represented by a WinGet row (same normalized name, or
+///      key name == winget id/name). Rows with no WinGet id get a stable
+///      synthetic id `local:<normalized name>` and source "Local PC".
+///   3. Optionally one `Get-AppxPackage` call (frameworks excluded), only
+///      for packages not already covered.
+///
+/// The 16-app catalog is metadata only: it sets `catalogId` (and drives
+/// Discover's Installed/Open state). Name-only matches keep their real id and
+/// never get upgrades or catalog-routed uninstalls, so a Chrome install can
+/// never be "upgraded" through a mismatched id like Google.Chrome.Dev.EXE.
+/// winget, registry and AppX reads run in parallel; if winget fails but the
+/// registry succeeds the list is returned with a warning, and only when both
+/// fail does the command error.
 #[tauri::command]
-pub async fn scan_installed_apps() -> Result<Vec<InstalledAppInfo>, String> {
+pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
     let mut found: HashMap<String, InstalledAppInfo> = HashMap::new();
 
-    // 1. Scan portable installs in %LOCALAPPDATA%\GetX\Apps\<appId>
+    // 1. Portable GetX installs in %LOCALAPPDATA%\GetX\Apps\<appId>
     for catalog_app in all_apps() {
         if let Ok(dir) = portable_app_dir(&catalog_app.id) {
             let exe_name = catalog_app
@@ -347,99 +569,200 @@ pub async fn scan_installed_apps() -> Result<Vec<InstalledAppInfo>, String> {
                             .unwrap_or_else(|| catalog_app.id.clone()),
                         name: catalog_app.name.clone(),
                         installed_version: catalog_app.version.clone(),
+                        available_version: String::new(),
                         install_method: "portable_zip".to_string(),
                         source: "GetX Portable".to_string(),
                         is_curated: true,
                         is_portable: true,
+                        catalog_id: Some(catalog_app.id.clone()),
+                        matched_by: Some("id".to_string()),
+                        is_system: false,
                     },
                 );
             }
         }
     }
 
-    // 2. Scan all desktop WinGet packages (excluding msstore system bloat)
-    let output = timed_output(
-        no_window_tokio_cmd("winget").args([
-            "list",
-            "--source",
-            "winget",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ]),
-        60,
-        "winget list",
-    )
-    .await?;
+    // 2. Run the three detection sources in parallel.
+    let (winget_out, reg_res, appx_res) = tokio::join!(
+        async {
+            timed_output(
+                no_window_tokio_cmd("winget").args([
+                    "list",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ]),
+                60,
+                "winget list",
+            )
+            .await
+        },
+        tokio::task::spawn_blocking(read_uninstall_entries),
+        read_appx_packages(),
+    );
 
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let rows = parse_winget_table(&stdout);
+    let reg_entries = reg_res
+        .map_err(|e| format!("Installed-app scan failed: registry read error: {e}"))?;
 
-        for row in rows {
-            if row.id.to_uppercase().starts_with("ARP\\") {
-                continue;
-            }
-
-            let matched_catalog = all_apps().iter().find(|app| {
-                app.winget_id
-                    .as_deref()
-                    .map(|wid| wid.eq_ignore_ascii_case(&row.id))
-                    .unwrap_or(false)
-                    || row.name.eq_ignore_ascii_case(&app.name)
-                    || row
-                        .name
-                        .to_lowercase()
-                        .starts_with(&format!("{} ", app.name.to_lowercase()))
-            });
-
-            if let Some(catalog_app) = matched_catalog {
-                if found.contains_key(&catalog_app.id) {
-                    continue;
-                }
-                found.insert(
-                    catalog_app.id.clone(),
-                    InstalledAppInfo {
-                        app_id: catalog_app.id.clone(),
-                        id: row.id.clone(),
-                        name: catalog_app.name.clone(),
-                        installed_version: row.version.clone(),
-                        install_method: match catalog_app.install_method {
-                            InstallMethod::Winget => "winget".to_string(),
-                            InstallMethod::PortableZip => "portable_zip".to_string(),
-                        },
-                        source: if row.source.is_empty() {
-                            "winget".to_string()
-                        } else {
-                            row.source.clone()
-                        },
-                        is_curated: true,
-                        is_portable: false,
-                    },
-                );
+    let winget_rows: Option<Vec<WingetRow>> = match winget_out {
+        Ok(output) if output.status.success() => {
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let rows = parse_winget_table(&stdout);
+            // A successful exit with no table at all (and no "no packages"
+            // message) means the output could not be parsed — treat like a
+            // winget failure rather than an empty PC.
+            if rows.is_empty()
+                && !stdout.contains("---")
+                && !stdout.to_lowercase().contains("no installed package")
+            {
+                None
             } else {
-                found
-                    .entry(row.id.clone())
-                    .or_insert_with(|| InstalledAppInfo {
-                        app_id: row.id.clone(),
-                        id: row.id.clone(),
-                        name: row.name.clone(),
-                        installed_version: row.version.clone(),
-                        install_method: "winget".to_string(),
-                        source: if row.source.is_empty() {
-                            "winget".to_string()
-                        } else {
-                            row.source.clone()
-                        },
-                        is_curated: false,
-                        is_portable: false,
-                    });
+                Some(rows)
             }
         }
+        _ => None,
+    };
+
+    let appx_pkgs = appx_res.unwrap_or_else(|_| Vec::new());
+
+    if winget_rows.is_none() && reg_entries.is_empty() && appx_pkgs.is_empty() {
+        return Err(
+            "Installed-app scan failed: winget list and the registry scan both returned nothing."
+                .to_string(),
+        );
+    }
+    let warning = if winget_rows.is_none() && !reg_entries.is_empty() {
+        Some(
+            "WinGet list failed — showing apps detected from the registry only. Rescan for full results."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    // 3. WinGet rows with real ids. `ARP\...` pseudo-ids are skipped: they
+    //    duplicate registry entries and are not stable package ids.
+    if let Some(rows) = &winget_rows {
+        for row in rows {
+            if row.id.to_uppercase().starts_with("ARP\\") || row.name.trim().is_empty() {
+                continue;
+            }
+            let (catalog_app, matched_by) = match_catalog_for_row(&row.id, &row.name);
+            let app_id = if matched_by == Some("id") {
+                catalog_app
+                    .map(|a| a.id.clone())
+                    .unwrap_or_else(|| row.id.clone())
+            } else {
+                row.id.clone()
+            };
+            found.entry(app_id.clone()).or_insert_with(|| InstalledAppInfo {
+                is_system: is_system_component(&row.name),
+                app_id,
+                id: row.id.clone(),
+                name: row.name.clone(),
+                installed_version: row.version.clone(),
+                available_version: row.available.clone(),
+                install_method: "winget".to_string(),
+                source: if row.source.is_empty() {
+                    "winget".to_string()
+                } else {
+                    row.source.clone()
+                },
+                is_curated: catalog_app.is_some(),
+                is_portable: false,
+                catalog_id: catalog_app.map(|a| a.id.clone()),
+                matched_by: matched_by.map(|m| m.to_string()),
+            });
+        }
+    }
+
+    // 4. Registry entries not already represented by a WinGet row: real item,
+    //    synthetic stable id, source "Local PC". The catalog only annotates.
+    for entry in &reg_entries {
+        let norm_name = normalize_display_name(&entry.display_name);
+        let norm_key = normalize_display_name(&entry.key_name);
+        let represented = winget_rows.as_ref().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                !r.id.to_uppercase().starts_with("ARP\\")
+                    && (normalize_display_name(&r.name) == norm_name
+                        || (!norm_key.is_empty()
+                            && (norm_key == normalize_display_name(&r.id)
+                                || norm_key == normalize_display_name(&r.name))))
+            })
+        });
+        if represented {
+            continue;
+        }
+
+        let id = format!("local:{norm_name}");
+        if found.contains_key(&id) {
+            continue;
+        }
+        let catalog_app = find_catalog_by_name(&entry.display_name)
+            .or_else(|| find_catalog_by_name(&entry.key_name));
+        found.insert(
+            id.clone(),
+            InstalledAppInfo {
+                is_system: is_system_component(&entry.display_name),
+                app_id: id.clone(),
+                id,
+                name: entry.display_name.clone(),
+                installed_version: entry.display_version.clone(),
+                available_version: String::new(),
+                install_method: "winget".to_string(),
+                source: "Local PC".to_string(),
+                is_curated: catalog_app.is_some(),
+                is_portable: false,
+                catalog_id: catalog_app.map(|a| a.id.clone()),
+                matched_by: catalog_app.map(|_| "name".to_string()),
+            },
+        );
+    }
+
+    // 5. Optional AppX/MSIX packages (frameworks already excluded): only the
+    //    ones no WinGet or registry row already covers.
+    for pkg in &appx_pkgs {
+        let norm_name = normalize_display_name(&pkg.name);
+        if norm_name.is_empty()
+            || found
+                .values()
+                .any(|i| normalize_display_name(&i.name) == norm_name)
+        {
+            continue;
+        }
+        let catalog_app = all_apps()
+            .iter()
+            .find(|a| alnum_key(&a.name) == alnum_key(&pkg.name));
+        let id = if pkg.package_family_name.is_empty() {
+            format!("local:{}", norm_name)
+        } else {
+            pkg.package_family_name.clone()
+        };
+        if found.contains_key(&id) {
+            continue;
+        }
+        found.insert(
+            id.clone(),
+            InstalledAppInfo {
+                is_system: is_system_component(&pkg.name),
+                app_id: id.clone(),
+                id,
+                name: pkg.name.clone(),
+                installed_version: String::new(),
+                available_version: String::new(),
+                install_method: "winget".to_string(),
+                source: "msstore".to_string(),
+                is_curated: catalog_app.is_some(),
+                is_portable: false,
+                catalog_id: catalog_app.map(|a| a.id.clone()),
+                matched_by: catalog_app.map(|_| "name".to_string()),
+            },
+        );
     }
 
     let mut list: Vec<InstalledAppInfo> = found.into_values().collect();
     list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(list)
+    Ok(InstalledScanResult { apps: list, warning })
 }
 
 /// Checks for available updates across all desktop WinGet packages (excluding `msstore`).

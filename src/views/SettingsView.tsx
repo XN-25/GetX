@@ -1,11 +1,37 @@
-import { Settings as SettingsIcon } from 'lucide-react';
+import { useState } from 'react';
+import { RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
-import type { ThemePreference } from '../types/catalog';
+import type { ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
 
 const THEME_OPTIONS: Array<{ id: ThemePreference; label: string }> = [
   { id: 'system', label: 'System' },
   { id: 'dark', label: 'Dark' },
   { id: 'light', label: 'Light' },
+];
+
+const SCHEDULE_OPTIONS: Array<{ id: UpdateSchedule; label: string }> = [
+  { id: 'manual', label: 'Manual only' },
+  { id: 'onLaunch', label: 'On app launch' },
+  { id: 'daily', label: 'Daily' },
+  { id: 'weekly', label: 'Weekly' },
+];
+
+const MODE_OPTIONS: Array<{ id: UpdateMode; label: string; hint: string }> = [
+  {
+    id: 'notify',
+    label: 'Notify only',
+    hint: 'Scans run on the schedule and you get a notification — nothing installs unless you click Update.',
+  },
+  {
+    id: 'autoUpdate',
+    label: 'Auto-update',
+    hint: 'Updates install automatically in the background when a new version is detected, without asking.',
+  },
+  {
+    id: 'never',
+    label: 'Never update',
+    hint: 'No automatic scans and no automatic updates. You can still update manually from the Updates tab.',
+  },
 ];
 
 export default function SettingsView() {
@@ -14,6 +40,24 @@ export default function SettingsView() {
   const setOnboardingOpen = useInstallStore(s => s.setOnboardingOpen);
   const resetOnboarding = useInstallStore(s => s.resetOnboarding);
   const pushToast = useInstallStore(s => s.pushToast);
+  const updatePrefs = useInstallStore(s => s.updatePrefs);
+  const setUpdateSchedule = useInstallStore(s => s.setUpdateSchedule);
+  const setGlobalUpdateMode = useInstallStore(s => s.setGlobalUpdateMode);
+
+  // One-time confirmation before enabling automatic installs.
+  const [pendingAutoMode, setPendingAutoMode] = useState(false);
+
+  function handleModeClick(mode: UpdateMode) {
+    if (mode === 'autoUpdate' && updatePrefs.defaultMode !== 'autoUpdate') {
+      setPendingAutoMode(true);
+    } else {
+      setPendingAutoMode(false);
+      void setGlobalUpdateMode(mode);
+    }
+  }
+
+  const activeModeHint =
+    MODE_OPTIONS.find(m => m.id === updatePrefs.defaultMode)?.hint ?? '';
 
   return (
     <div
@@ -58,6 +102,111 @@ export default function SettingsView() {
         <p className="text-[11px] text-muted mt-3">
           System follows the Windows app mode and updates automatically.
         </p>
+      </div>
+
+      {/* Updates: schedule + global default mode */}
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
+        <div className="flex items-center gap-2 mb-4">
+          <RefreshCw size={15} className="text-ink/[0.6]" strokeWidth={1.75} />
+          <h2 className="text-sm font-semibold text-ink">Updates</h2>
+        </div>
+
+        <p className="text-xs text-muted mb-4">
+          How often GetX looks for new versions, and what happens when it finds
+          one. Nothing ever installs automatically unless you choose
+          Auto-update here or per app.
+        </p>
+
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink/45 mb-2">
+          Scan schedule
+        </h3>
+        <div className="flex flex-wrap items-center gap-1.5 mb-4">
+          {SCHEDULE_OPTIONS.map(option => (
+            <button
+              key={option.id}
+              onClick={() => void setUpdateSchedule(option.id)}
+              aria-pressed={updatePrefs.schedule === option.id}
+              title={
+                option.id === 'manual'
+                  ? 'Only check when you click "Check now"'
+                  : option.id === 'onLaunch'
+                    ? 'Check once every time the app starts'
+                    : `Check automatically ${option.id === 'daily' ? 'once a day' : 'once a week'}, including after the app was closed`
+              }
+              className={`h-8 px-4 rounded-full text-xs font-medium transition duration-150 ${
+                updatePrefs.schedule === option.id
+                  ? 'bg-ink text-canvas font-semibold'
+                  : 'bg-overlay/[0.05] text-ink/[0.55] hover:text-ink hover:bg-overlay/[0.1]'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink/45 mb-2">
+          Default update mode
+        </h3>
+        <div className="flex flex-wrap items-center gap-1.5 mb-3">
+          {MODE_OPTIONS.map(option => {
+            const active = updatePrefs.defaultMode === option.id;
+            return (
+              <button
+                key={option.id}
+                onClick={() => handleModeClick(option.id)}
+                aria-pressed={active}
+                title={option.hint}
+                className={`h-8 px-4 rounded-full text-xs font-medium transition duration-150 inline-flex items-center gap-1.5 ${
+                  active
+                    ? option.id === 'autoUpdate'
+                      ? 'bg-accent text-ink font-semibold'
+                      : 'bg-ink text-canvas font-semibold'
+                    : option.id === 'autoUpdate'
+                      ? 'bg-overlay/[0.05] text-accent hover:text-ink hover:bg-overlay/[0.1]'
+                      : 'bg-overlay/[0.05] text-ink/[0.55] hover:text-ink hover:bg-overlay/[0.1]'
+                }`}
+              >
+                {option.id === 'autoUpdate' && <Zap size={11} strokeWidth={2.25} />}
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] text-muted">{activeModeHint}</p>
+
+        {pendingAutoMode && (
+          <div className="mt-3 p-3 rounded-xl bg-warning/10 border border-warning/25">
+            <p className="text-xs text-ink/80 font-medium mb-1">
+              Turn on automatic updates?
+            </p>
+            <p className="text-[11px] text-muted mb-3">
+              GetX will install new versions of apps set to Auto-update without
+              asking each time. Individual apps can keep their own mode in the
+              Updates tab or on the app page.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setPendingAutoMode(false);
+                  void setGlobalUpdateMode('autoUpdate');
+                  pushToast({
+                    message: 'Auto-update enabled — updates will install automatically.',
+                    type: 'info',
+                  });
+                }}
+                className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+              >
+                Enable auto-update
+              </button>
+              <button
+                onClick={() => setPendingAutoMode(false)}
+                className="h-8 px-4 rounded-full text-xs font-medium bg-overlay/[0.06] text-ink/70 border border-overlay/[0.1] hover:text-ink transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Onboarding */}

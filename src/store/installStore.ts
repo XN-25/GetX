@@ -12,10 +12,14 @@ import type {
   InstallPhase,
   InstallProgressPayload,
   InstalledAppInfo,
+  InstalledScanResult,
   ReminderSettings,
   SafetyAuditReport,
   ThemePreference,
   UiConfig,
+  UpdateMode,
+  UpdatePrefs,
+  UpdateSchedule,
   WingetSearchResult,
   WingetStatus,
 } from '../types/catalog';
@@ -42,6 +46,91 @@ export interface QueueJob {
   kind: 'install' | 'upgrade' | 'winget_package';
   name?: string;
   wingetId?: string;
+}
+
+export interface BatchItem {
+  appId: string;
+  wingetId?: string;
+  name?: string;
+}
+
+export interface BatchSummaryItem {
+  appId: string;
+  name: string;
+  error?: string;
+}
+
+/**
+ * Tracks a batch update/uninstall run: per-app outcomes, overall progress and
+ * the final summary shown in a dismissible banner. `auto` marks batches the
+ * background scanner started (which get one summary notification instead of
+ * per-app notifications).
+ */
+export interface BatchSummary {
+  kind: 'update' | 'uninstall';
+  auto: boolean;
+  running: boolean;
+  total: number;
+  completed: number;
+  pending: string[];
+  names: Record<string, string>;
+  currentName: string | null;
+  succeeded: BatchSummaryItem[];
+  failed: BatchSummaryItem[];
+  skipped: BatchSummaryItem[];
+  /** For auto batches: appId -> version that was current when enqueued. */
+  autoVersions?: Record<string, string>;
+}
+
+export const DEFAULT_UPDATE_PREFS: UpdatePrefs = {
+  schedule: 'onLaunch',
+  defaultMode: 'notify',
+  lastAutoScanAt: null,
+  perApp: {},
+  notifiedUpdates: {},
+  autoUpdateAttempts: {},
+};
+
+/** Per-app override wins over the global default. */
+export function resolveUpdateMode(prefs: UpdatePrefs, appId: string): UpdateMode {
+  return prefs.perApp[appId] ?? prefs.defaultMode;
+}
+
+export const UPDATE_MODE_LABELS: Record<UpdateMode, string> = {
+  notify: 'Notify only',
+  autoUpdate: 'Auto-update',
+  never: 'Never update',
+};
+
+type BatchOutcome = 'succeeded' | 'failed' | 'skipped';
+
+function applyBatchOutcome(
+  summary: BatchSummary,
+  appId: string,
+  outcome: BatchOutcome,
+  error?: string
+): BatchSummary {
+  const name = summary.names[appId] ?? appId;
+  const pending = summary.pending.filter(id => id !== appId);
+  const next: BatchSummary = {
+    ...summary,
+    pending,
+    completed: summary.completed + 1,
+    succeeded:
+      outcome === 'succeeded'
+        ? [...summary.succeeded, { appId, name }]
+        : summary.succeeded,
+    failed:
+      outcome === 'failed'
+        ? [...summary.failed, { appId, name, error }]
+        : summary.failed,
+    skipped:
+      outcome === 'skipped'
+        ? [...summary.skipped, { appId, name }]
+        : summary.skipped,
+  };
+  if (pending.length === 0) next.running = false;
+  return next;
 }
 
 export function buildCatalogItemFromWinget(pkg: WingetSearchResult): CatalogApp {
@@ -118,6 +207,9 @@ interface InstallState {
   /// auto-open must wait for this so a not-yet-loaded flag (default false)
   /// does not pop the guide on every launch.
   uiConfigLoaded: boolean;
+  updatePrefs: UpdatePrefs;
+  updatePrefsLoaded: boolean;
+  batchSummary: BatchSummary | null;
   queue: QueueJob[];
   activeJob: QueueJob | null;
   toasts: ToastItem[];
@@ -157,6 +249,20 @@ interface InstallState {
   enqueuePack: (appIds: string[]) => void;
   upgradeApp: (appId: string, wingetId?: string, name?: string) => void;
   updateAll: () => void;
+  updateSelected: (items: BatchItem[]) => void;
+  enqueueAutoUpdates: (items: BatchItem[], versions: Record<string, string>) => void;
+  uninstallSelected: (items: BatchItem[]) => Promise<void>;
+  dismissBatchSummary: () => void;
+  isQueueIdle: () => boolean;
+  loadUpdatePrefs: () => Promise<void>;
+  setUpdateSchedule: (schedule: UpdateSchedule) => Promise<void>;
+  setGlobalUpdateMode: (mode: UpdateMode) => Promise<void>;
+  setAppUpdateMode: (appId: string, mode: UpdateMode | null) => Promise<void>;
+  removeAppUpdateModes: (appIds: string[]) => Promise<void>;
+  recordAutoUpdateFailure: (appId: string, version: string) => Promise<void>;
+  clearAutoUpdateFailure: (appId: string) => Promise<void>;
+  markUpdatesNotified: (versions: Record<string, string>) => Promise<void>;
+  recordAutoScan: () => Promise<void>;
   cancelInstall: (appId: string) => Promise<void>;
   openApp: (appId: string, wingetId?: string, name?: string) => Promise<void>;
   uninstallApp: (appId: string, wingetId?: string, name?: string) => Promise<void>;
@@ -185,6 +291,44 @@ function mapStageToPhase(stage: string): InstallPhase {
 }
 
 export const useInstallStore = create<InstallState>((set, get) => {
+  function queueIdle(): boolean {
+    const s = get();
+    return s.activeJob === null && s.queue.length === 0 && !(s.batchSummary?.running ?? false);
+  }
+
+  /**
+   * Records a queue job's outcome into the running batch (if any) and keeps
+   * the auto-update retry bookkeeping in sync: a failed auto-update counts
+   * one attempt per version (max two: initial try + one retry), a success
+   * clears the app's attempt history.
+   */
+  function noteBatchJobOutcome(appId: string, outcome: BatchOutcome, error?: string) {
+    const batch = get().batchSummary;
+    if (!batch || !batch.running || !batch.pending.includes(appId)) return;
+
+    const next = applyBatchOutcome(batch, appId, outcome, error);
+    set({ batchSummary: next });
+
+    if (batch.auto) {
+      if (outcome === 'failed' && batch.autoVersions?.[appId]) {
+        void get().recordAutoUpdateFailure(appId, batch.autoVersions[appId]);
+      } else if (outcome === 'succeeded') {
+        void get().clearAutoUpdateFailure(appId);
+      }
+    }
+
+    if (!next.running) {
+      const kind = batch.kind === 'uninstall' ? 'uninstalled' : 'updated';
+      const parts = [`${next.succeeded.length} ${kind}`];
+      if (next.failed.length > 0) parts.push(`${next.failed.length} failed`);
+      if (next.skipped.length > 0) parts.push(`${next.skipped.length} skipped`);
+      get().pushToast({
+        message: `${batch.auto ? 'Auto-update finished' : 'Batch finished'}: ${parts.join(', ')}.`,
+        type: next.failed.length > 0 ? 'error' : 'info',
+      });
+    }
+  }
+
   async function runNextInQueue() {
     const state = get();
     if (state.activeJob || state.queue.length === 0) return;
@@ -248,6 +392,10 @@ export const useInstallStore = create<InstallState>((set, get) => {
             : existingInstalled?.source ?? 'winget',
           isCurated: Boolean(catalogMap.get(nextJob.appId)),
           isPortable,
+          availableVersion: '',
+          catalogId: existingInstalled?.catalogId ?? null,
+          matchedBy: existingInstalled?.matchedBy ?? null,
+          isSystem: existingInstalled?.isSystem ?? false,
         };
 
         return {
@@ -268,6 +416,8 @@ export const useInstallStore = create<InstallState>((set, get) => {
             : `${successName} installed`,
         type: 'info',
       });
+
+      noteBatchJobOutcome(nextJob.appId, 'succeeded');
     } catch (err) {
       const errMsg = typeof err === 'string' ? err : String(err);
       const wasUserCancelled =
@@ -299,6 +449,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
           retryKind: nextJob.kind,
         });
       }
+
+      noteBatchJobOutcome(
+        nextJob.appId,
+        wasUserCancelled ? 'skipped' : 'failed',
+        wasUserCancelled ? undefined : errMsg
+      );
     } finally {
       void runNextInQueue();
     }
@@ -306,6 +462,15 @@ export const useInstallStore = create<InstallState>((set, get) => {
 
   function enqueueJob(job: QueueJob) {
     const state = get();
+    // While a batch uninstall is running, no new install/update work may be
+    // queued (the uninstall loop must not race a concurrent upgrade).
+    if (state.batchSummary?.running && state.batchSummary.kind === 'uninstall') {
+      get().pushToast({
+        message: 'A batch uninstall is running — wait for it to finish first.',
+        type: 'error',
+      });
+      return;
+    }
     const currentPhase = state.phases[job.appId];
     if (
       currentPhase === 'queued' ||
@@ -363,6 +528,9 @@ export const useInstallStore = create<InstallState>((set, get) => {
     onboardingOpen: false,
     initialized: false,
     uiConfigLoaded: false,
+    updatePrefs: DEFAULT_UPDATE_PREFS,
+    updatePrefsLoaded: false,
+    batchSummary: null,
     queue: [],
     activeJob: null,
     toasts: [],
@@ -524,6 +692,10 @@ export const useInstallStore = create<InstallState>((set, get) => {
         // Ignore outside Tauri webview
       }
 
+      // Load update-management prefs (schedule, modes, overrides) before the
+      // background scanner's launch check runs.
+      await get().loadUpdatePrefs();
+
       // Load persisted AI config immediately on startup before slower WinGet scans
       await get().loadAiConfig();
 
@@ -587,30 +759,57 @@ export const useInstallStore = create<InstallState>((set, get) => {
     scanInstalledApps: async () => {
       set({ scanningInstalled: true, scanError: null });
       try {
-        const list = await invoke<InstalledAppInfo[]>('scan_installed_apps');
+        const res = await invoke<InstalledScanResult>('scan_installed_apps');
         const map: Record<string, InstalledAppInfo> = {};
         const nextPhases: Record<string, InstallPhase> = { ...get().phases };
+        // Catalog ids of matched items whose appId is the item id (Local PC /
+        // name-only rows): Discover's Open/Installed state keys on the
+        // catalog id, so those need a phase entry too.
+        const catalogIds = new Set<string>();
 
-        for (const item of list) {
+        for (const item of res.apps) {
           map[item.appId] = item;
           const cur = nextPhases[item.appId];
           if (!cur || cur === 'idle' || cur === 'error') {
             nextPhases[item.appId] = 'done';
           }
+          if (item.catalogId) {
+            catalogIds.add(item.catalogId);
+            const catPhase = nextPhases[item.catalogId];
+            if (!catPhase || catPhase === 'idle' || catPhase === 'error') {
+              nextPhases[item.catalogId] = 'done';
+            }
+          }
         }
 
         for (const [id, phase] of Object.entries(nextPhases)) {
-          if (phase === 'done' && !map[id] && !get().wingetMeta[id]) {
+          if (
+            phase === 'done' &&
+            !map[id] &&
+            !catalogIds.has(id) &&
+            !get().wingetMeta[id]
+          ) {
             nextPhases[id] = 'idle';
           }
         }
 
         set({ installedApps: map, phases: nextPhases });
+
+        if (res.warning) {
+          // Winget failed but the registry succeeded: keep the list, warn.
+          get().pushToast({ message: res.warning, type: 'error' });
+        }
       } catch (err) {
         // Surface scan failures: an empty result must never look like
-        // "no apps detected" when the scan itself failed.
+        // "no apps detected" when the scan itself failed. The toast makes
+        // the failure visible outside the Installed tab too (e.g. Discover,
+        // where a silent failure would just show "Get" for everything).
         const msg = typeof err === 'string' ? err : String(err);
         set({ scanError: msg });
+        get().pushToast({
+          message: `Installed-app scan failed: ${msg}`,
+          type: 'error',
+        });
       } finally {
         set({ scanningInstalled: false });
       }
@@ -674,13 +873,366 @@ export const useInstallStore = create<InstallState>((set, get) => {
 
     updateAll: () => {
       const updateList = Object.values(get().updates);
-      for (const item of updateList) {
+      get().updateSelected(
+        updateList.map(item => ({
+          appId: item.appId,
+          wingetId: item.id,
+          name: item.name,
+        }))
+      );
+    },
+
+    updateSelected: (items: BatchItem[]) => {
+      const state = get();
+      if (items.length === 0) return;
+      if (state.batchSummary?.running) {
+        get().pushToast({ message: 'A batch is already running.', type: 'error' });
+        return;
+      }
+      if (state.activeJob !== null || state.queue.length > 0) {
+        get().pushToast({
+          message: 'Wait for the current install/update to finish first.',
+          type: 'error',
+        });
+        return;
+      }
+
+      const names: Record<string, string> = {};
+      const pending: string[] = [];
+      const skipped: BatchSummaryItem[] = [];
+
+      for (const item of items) {
+        const name =
+          item.name ??
+          catalogMap.get(item.appId)?.name ??
+          state.installedApps[item.appId]?.name ??
+          item.appId;
+        names[item.appId] = name;
+        const phase = state.phases[item.appId];
+        if (
+          phase === 'queued' ||
+          phase === 'downloading' ||
+          phase === 'verifying' ||
+          phase === 'installing'
+        ) {
+          skipped.push({ appId: item.appId, name });
+        } else {
+          pending.push(item.appId);
+        }
+      }
+
+      const summary: BatchSummary = {
+        kind: 'update',
+        auto: false,
+        running: pending.length > 0,
+        total: items.length,
+        completed: skipped.length,
+        pending,
+        names,
+        currentName: null,
+        succeeded: [],
+        failed: [],
+        skipped,
+      };
+      set({ batchSummary: summary });
+
+      for (const item of items) {
+        if (!pending.includes(item.appId)) continue;
         enqueueJob({
           appId: item.appId,
           kind: 'upgrade',
-          wingetId: item.id,
-          name: item.name,
+          wingetId: item.wingetId,
+          name: names[item.appId],
         });
+      }
+    },
+
+    enqueueAutoUpdates: (items: BatchItem[], versions: Record<string, string>) => {
+      const state = get();
+      // Never auto-update while any install/update/uninstall work is active;
+      // the scanner retries on its next tick once the queue is idle.
+      if (items.length === 0 || !queueIdle()) return;
+      if (state.batchSummary?.running) return;
+
+      const names: Record<string, string> = {};
+      const pending: string[] = [];
+      const skipped: BatchSummaryItem[] = [];
+
+      for (const item of items) {
+        const name = item.name ?? catalogMap.get(item.appId)?.name ?? item.appId;
+        names[item.appId] = name;
+        const phase = state.phases[item.appId];
+        if (
+          phase === 'queued' ||
+          phase === 'downloading' ||
+          phase === 'verifying' ||
+          phase === 'installing'
+        ) {
+          skipped.push({ appId: item.appId, name });
+        } else {
+          pending.push(item.appId);
+        }
+      }
+
+      if (pending.length === 0) return;
+
+      set({
+        batchSummary: {
+          kind: 'update',
+          auto: true,
+          running: true,
+          total: items.length,
+          completed: skipped.length,
+          pending,
+          names,
+          currentName: null,
+          succeeded: [],
+          failed: [],
+          skipped,
+          autoVersions: versions,
+        },
+      });
+
+      for (const item of items) {
+        if (!pending.includes(item.appId)) continue;
+        enqueueJob({
+          appId: item.appId,
+          kind: 'upgrade',
+          wingetId: item.wingetId,
+          name: names[item.appId],
+        });
+      }
+    },
+
+    uninstallSelected: async (items: BatchItem[]) => {
+      const state = get();
+      if (items.length === 0) return;
+      if (state.batchSummary?.running) {
+        get().pushToast({ message: 'A batch is already running.', type: 'error' });
+        return;
+      }
+      // Block batch uninstalls while any install/update job is active (and
+      // vice versa, via the guard in enqueueJob).
+      if (state.activeJob !== null || state.queue.length > 0) {
+        get().pushToast({
+          message: 'Wait for the current install/update to finish first.',
+          type: 'error',
+        });
+        return;
+      }
+
+      const names: Record<string, string> = {};
+      const pending: string[] = [];
+      for (const item of items) {
+        const name =
+          item.name ??
+          catalogMap.get(item.appId)?.name ??
+          state.installedApps[item.appId]?.name ??
+          item.appId;
+        names[item.appId] = name;
+        pending.push(item.appId);
+      }
+
+      set({
+        batchSummary: {
+          kind: 'uninstall',
+          auto: false,
+          running: true,
+          total: items.length,
+          completed: 0,
+          pending,
+          names,
+          currentName: names[pending[0]] ?? null,
+          succeeded: [],
+          failed: [],
+          skipped: [],
+        },
+      });
+
+      let summary = get().batchSummary!;
+      for (const appId of pending) {
+        summary = { ...get().batchSummary!, currentName: names[appId] ?? null };
+        set({ batchSummary: summary });
+
+        try {
+          const info = get().installedApps[appId];
+          await invoke('uninstall_app', {
+            appId,
+            wingetId: info?.id ?? null,
+            name: names[appId],
+          });
+          set(s => {
+            const nextInstalled = { ...s.installedApps };
+            delete nextInstalled[appId];
+            const nextUpdates = { ...s.updates };
+            delete nextUpdates[appId];
+            return {
+              installedApps: nextInstalled,
+              updates: nextUpdates,
+              phases: { ...s.phases, [appId]: 'idle' as InstallPhase },
+              progress: { ...s.progress, [appId]: 0 },
+              messages: { ...s.messages, [appId]: '' },
+            };
+          });
+          summary = applyBatchOutcome(get().batchSummary!, appId, 'succeeded');
+        } catch (err) {
+          const msg = typeof err === 'string' ? err : String(err);
+          summary = applyBatchOutcome(get().batchSummary!, appId, 'failed', msg);
+        }
+        // A failure must not stop the remaining uninstalls.
+        set({ batchSummary: summary });
+      }
+
+      if (!summary.running) {
+        const parts = [`${summary.succeeded.length} uninstalled`];
+        if (summary.failed.length > 0) parts.push(`${summary.failed.length} failed`);
+        if (summary.skipped.length > 0) parts.push(`${summary.skipped.length} skipped`);
+        get().pushToast({
+          message: `Batch uninstall finished: ${parts.join(', ')}.`,
+          type: summary.failed.length > 0 ? 'error' : 'info',
+        });
+      }
+
+      // Drop per-app update overrides for successfully removed apps so the
+      // config file does not collect stale entries.
+      const succeededIds = summary.succeeded.map(i => i.appId);
+      if (succeededIds.length > 0) {
+        void get().removeAppUpdateModes(succeededIds);
+      }
+      void get().scanInstalledApps();
+    },
+
+    dismissBatchSummary: () => set({ batchSummary: null }),
+
+    isQueueIdle: () => queueIdle(),
+
+    loadUpdatePrefs: async () => {
+      try {
+        const prefs = await invoke<UpdatePrefs>('get_update_prefs');
+        set({ updatePrefs: { ...DEFAULT_UPDATE_PREFS, ...prefs }, updatePrefsLoaded: true });
+      } catch {
+        // Outside Tauri webview: keep safe defaults (notify + onLaunch).
+        set({ updatePrefsLoaded: true });
+      }
+    },
+
+    setUpdateSchedule: async (schedule: UpdateSchedule) => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const next = { ...DEFAULT_UPDATE_PREFS, ...fresh, schedule };
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', { prefs: next });
+        set({ updatePrefs: saved });
+      } catch (err) {
+        const msg = typeof err === 'string' ? err : String(err);
+        get().pushToast({ message: `Failed to save update schedule: ${msg}`, type: 'error' });
+      }
+    },
+
+    setGlobalUpdateMode: async (mode: UpdateMode) => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const next = { ...DEFAULT_UPDATE_PREFS, ...fresh, defaultMode: mode };
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', { prefs: next });
+        set({ updatePrefs: saved });
+      } catch (err) {
+        const msg = typeof err === 'string' ? err : String(err);
+        get().pushToast({ message: `Failed to save update mode: ${msg}`, type: 'error' });
+      }
+    },
+
+    setAppUpdateMode: async (appId: string, mode: UpdateMode | null) => {
+      try {
+        // Read the latest file so a concurrent save is never clobbered.
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const perApp = { ...fresh.perApp };
+        if (mode === null) {
+          delete perApp[appId];
+        } else {
+          perApp[appId] = mode;
+        }
+        const next = { ...DEFAULT_UPDATE_PREFS, ...fresh, perApp };
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', { prefs: next });
+        set({ updatePrefs: saved });
+      } catch (err) {
+        const msg = typeof err === 'string' ? err : String(err);
+        get().pushToast({ message: `Failed to save update override: ${msg}`, type: 'error' });
+      }
+    },
+
+    removeAppUpdateModes: async (appIds: string[]) => {
+      if (appIds.length === 0) return;
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const perApp = { ...fresh.perApp };
+        let changed = false;
+        for (const appId of appIds) {
+          if (perApp[appId] !== undefined) {
+            delete perApp[appId];
+            changed = true;
+          }
+        }
+        if (!changed) return;
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, perApp },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal: stale overrides are harmless.
+      }
+    },
+
+    recordAutoUpdateFailure: async (appId: string, version: string) => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const attempts = { ...fresh.autoUpdateAttempts };
+        const prev = attempts[appId];
+        const count = prev && prev.version === version ? prev.attempts + 1 : 1;
+        attempts[appId] = { version, attempts: count };
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, autoUpdateAttempts: attempts },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal: worst case the scanner retries on a later scan.
+      }
+    },
+
+    clearAutoUpdateFailure: async (appId: string) => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        if (fresh.autoUpdateAttempts[appId] === undefined) return;
+        const attempts = { ...fresh.autoUpdateAttempts };
+        delete attempts[appId];
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, autoUpdateAttempts: attempts },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal.
+      }
+    },
+
+    markUpdatesNotified: async (versions: Record<string, string>) => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, notifiedUpdates: versions },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal: worst case a notification repeats once.
+      }
+    },
+
+    recordAutoScan: async () => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, lastAutoScanAt: Date.now() },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal.
       }
     },
 
@@ -751,6 +1303,9 @@ export const useInstallStore = create<InstallState>((set, get) => {
           };
         });
         get().pushToast({ message: `Uninstalled ${appName}`, type: 'info' });
+        // Drop the per-app update override so the config file does not
+        // collect stale entries for removed apps.
+        void get().removeAppUpdateModes([appId]);
         void get().scanInstalledApps();
       } catch (err) {
         const msg = typeof err === 'string' ? err : String(err);
