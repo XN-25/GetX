@@ -32,6 +32,8 @@ The in-app updater points at `https://github.com/XN-25/GetX/releases/latest/down
 4. Push both: `git push && git push origin vX.Y.Z`
 5. The Action builds and publishes the release; running apps pick it up on their next update check.
 
+Tags with a hyphen (e.g. `v0.2.0-beta.1`) publish as GitHub pre-releases; plain tags publish as stable. The updater uses semver, so pre-release builds are offered to older versions and stable releases supersede betas.
+
 The updater signing key is **not** in the repo. Add these two secrets in GitHub → Settings → Secrets and variables → Actions:
 
 - `TAURI_SIGNING_PRIVATE_KEY` — the minisign private key (generated with `npm run tauri signer generate`)

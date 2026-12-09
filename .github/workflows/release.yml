@@ -48,5 +48,7 @@ jobs:
           releaseName: 'GetX ${{ github.ref_name }}'
           releaseBody: 'See the assets below to download and install. The .sig files and latest.json are for the in-app updater.'
           releaseDraft: false
-          prerelease: false
+          # Tags with a hyphen (e.g. v0.2.0-beta.1) publish as pre-releases;
+          # plain tags (v0.2.0) publish as stable releases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
           args: ''
