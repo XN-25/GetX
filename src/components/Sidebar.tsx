@@ -147,7 +147,7 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
             }`}
           />
         </button>
-        <span className="px-2 text-[10px] text-ink/20 font-mono">GetX v0.1.0 · Phase 2</span>
+        <span className="px-2 text-[10px] text-ink/20 font-mono">GetX v0.1.0</span>
       </div>
     </aside>
   );

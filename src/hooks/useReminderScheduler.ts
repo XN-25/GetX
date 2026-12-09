@@ -31,7 +31,7 @@ export async function sendTestNotification(): Promise<boolean> {
   if (!granted) return false;
   sendNotification({
     title: 'GetX Reminders Active',
-    body: 'You will receive native Windows notifications for app updates and weekly safety audits.',
+    body: 'You will receive native Windows notifications for app updates and safety audits.',
   });
   return true;
 }
@@ -90,7 +90,7 @@ export function useReminderScheduler() {
               const granted = await ensureNotificationPermission();
               if (granted) {
                 sendNotification({
-                  title: `GetX Weekly Audit: ${report.unsignedCount} unsigned app${report.unsignedCount === 1 ? '' : 's'}, ${report.unused60dCount} unused for 60+ days`,
+                  title: `GetX Safety Audit: ${report.unsignedCount} unsigned app${report.unsignedCount === 1 ? '' : 's'}, ${report.unused60dCount} unused for 60+ days`,
                   body: 'Review your Safety & Hygiene report on the GetX Dashboard.',
                 });
               }

@@ -140,8 +140,14 @@ pub fn run() {
                     if audit::should_minimize_to_tray() {
                         api.prevent_close();
                         let _ = window.hide();
+                    } else {
+                        // Full exit: hide the tray icon first so it never
+                        // lingers after the process has ended.
+                        if let Some(tray) = window.app_handle().tray_by_id("main-tray") {
+                            let _ = tray.set_visible(false);
+                        }
+                        // Otherwise the window closes and the app exits fully.
                     }
-                    // Otherwise the window closes and the app exits fully.
                 }
                 tauri::WindowEvent::Focused(true) => {
                     // Taskbar activation of a minimized window: route through

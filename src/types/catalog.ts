@@ -49,6 +49,10 @@ export interface CatalogApp {
   latestVersion?: string;
   /** ISO 8601 timestamp of when the metadata was last refreshed upstream. */
   updatedAt?: string;
+  /** Download-count history from the generator (chronological, ≤30 entries). */
+  downloadSnapshots?: Array<{ date: string; count: number }>;
+  /** Growth over about 7 days, null when there is not enough history. */
+  weeklyDelta?: number | null;
   /** Where the entry came from: the bundled curated list, a bundled or
    *  remote generated one ('built-in'), or the default/custom hosted one. */
   source?: 'curated' | 'built-in' | 'default' | 'custom';

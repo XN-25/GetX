@@ -114,7 +114,6 @@ function AppCard({
           )}
         </div>
         <div className="text-xs text-muted mt-0.5 truncate">{app.tagline}</div>
-        <div className="text-[11px] text-ink/35 mt-1">{app.downloadLabel}</div>
       </div>
 
       <div onClick={e => e.stopPropagation()}>

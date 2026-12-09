@@ -24,6 +24,20 @@ const SEED_PATH = join(__dirname, 'seed.json');
 const OUT_PATH = join(ROOT, 'catalog.generated.json');
 const CURATED_PATH = join(ROOT, 'src', 'data', 'catalog.json');
 
+// CLI: node scripts/build-catalog.mjs [--prev <path>]
+// --prev: previous output file to continue downloadSnapshots from. Defaults
+// to the existing output path when it exists; pass --prev none to disable.
+const argv = process.argv.slice(2);
+let PREV_PATH = null;
+const prevIdx = argv.indexOf('--prev');
+if (prevIdx !== -1) {
+  const value = argv[prevIdx + 1];
+  PREV_PATH = value && !value.startsWith('--') ? value : null;
+  if (value === 'none') PREV_PATH = null;
+} else if (existsSync(OUT_PATH)) {
+  PREV_PATH = OUT_PATH;
+}
+
 const WINGET_REPO = 'microsoft/winget-pkgs';
 const WINGET_BRANCH = 'master';
 const RAW_BASE = `https://raw.githubusercontent.com/${WINGET_REPO}/${WINGET_BRANCH}/manifests`;
@@ -234,6 +248,45 @@ function downloadLabel(count) {
   return `${count} installs`;
 }
 
+const MAX_SNAPSHOTS = 30;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Continues the download-count history from the previous output: today's
+ * count is appended (or replaces today's entry), the list is capped at the
+ * 30 most recent snapshots, and weeklyDelta is the growth versus the newest
+ * snapshot that is at least ~5 days old (null without enough history).
+ */
+function updateHistory(prevEntry, count) {
+  const today = new Date().toISOString().slice(0, 10);
+  let snaps = Array.isArray(prevEntry?.downloadSnapshots)
+    ? prevEntry.downloadSnapshots.filter(
+        s => s && typeof s.date === 'string' && typeof s.count === 'number'
+      )
+    : [];
+  const last = snaps[snaps.length - 1];
+  if (last && last.date === today) {
+    last.count = count;
+  } else {
+    snaps.push({ date: today, count });
+  }
+  snaps.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if (snaps.length > MAX_SNAPSHOTS) snaps = snaps.slice(-MAX_SNAPSHOTS);
+
+  // "About 7 days": the newest snapshot at least 5 days old, so a slightly
+  // late weekly run still finds a base point.
+  const minDate = new Date(Date.now() - 5 * DAY_MS).toISOString().slice(0, 10);
+  let base = null;
+  for (const s of snaps) {
+    if (s.date <= minDate) base = s;
+    else break;
+  }
+  return {
+    downloadSnapshots: snaps,
+    weeklyDelta: base ? count - base.count : null,
+  };
+}
+
 // ---------------------------------------------------------------------------
 async function main() {
   const seed = JSON.parse(readFileSync(SEED_PATH, 'utf-8'));
@@ -244,8 +297,7 @@ async function main() {
 
   // Warn (not fail) when a seed id would be shadowed by a curated entry:
   // the app merges catalogs with curated-wins semantics.
-  if (existsSync(CURATED_PATH)) {
-    const curated = JSON.parse(readFileSync(CURATED_PATH, 'utf-8'));
+  if (existsSync(CURATED_PATH)) {    const curated = JSON.parse(readFileSync(CURATED_PATH, 'utf-8'));
     const curatedWinget = new Set(curated.map(a => (a.wingetId ?? '').toLowerCase()));
     for (const entry of apps) {
       const id = typeof entry === 'string' ? entry : entry.wingetId;
@@ -256,6 +308,24 @@ async function main() {
   }
 
   const results = [];
+
+  // Previous output: source for continuing downloadSnapshots (Stage 3b).
+  const prevByWinget = new Map();
+  if (PREV_PATH) {
+    try {
+      const prev = JSON.parse(readFileSync(PREV_PATH, 'utf-8'));
+      if (Array.isArray(prev)) {
+        for (const entry of prev) {
+          if (entry && typeof entry.wingetId === 'string') {
+            prevByWinget.set(entry.wingetId.toLowerCase(), entry);
+          }
+        }
+      }
+      console.log(`[i] Continuing download history from ${PREV_PATH}`);
+    } catch (err) {
+      console.warn(`[!] Could not read --prev file ${PREV_PATH}: ${err.message} (starting fresh history)`);
+    }
+  }
   for (const entry of apps) {
     const override = typeof entry === 'string' ? {} : entry;
     const wingetId = typeof entry === 'string' ? entry : entry.wingetId;
@@ -306,6 +376,15 @@ async function main() {
       console.log(`   GitHub ${repo.owner}/${repo.repo}: ${downloadCount} downloads, latest ${stats.latestTagName ?? 'n/a'}`);
     }
 
+    // Download history only exists for apps with GitHub release downloads.
+    let downloadSnapshots;
+    let weeklyDelta;
+    if (downloadCount > 0) {
+      const history = updateHistory(prevByWinget.get(wingetId.toLowerCase()), downloadCount);
+      downloadSnapshots = history.downloadSnapshots;
+      weeklyDelta = history.weeklyDelta;
+    }
+
     results.push({
       id: wingetId,
       name,
@@ -321,6 +400,8 @@ async function main() {
       updatedAt,
       downloadCount,
       downloadLabel: downloadLabel(downloadCount),
+      downloadSnapshots,
+      weeklyDelta,
       sha256: first.InstallerSha256 ?? '',
       installerType: first.InstallerType ?? undefined,
       installMethod: 'winget',

@@ -120,7 +120,7 @@ export default function DiscoverView() {
           .map(a => a.wingetId?.toLowerCase())
           .filter((id): id is string => Boolean(id))
       ),
-    []
+    [catalog]
   );
 
   useEffect(() => {
@@ -164,7 +164,7 @@ export default function DiscoverView() {
   }, [search, catalogWingetIds, wingetRetryNonce]);
 
   const filtered = useMemo(() => {
-    return catalog.filter(app => {
+    const matches = catalog.filter(app => {
       const matchesSearch =
         !search ||
         app.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -173,6 +173,7 @@ export default function DiscoverView() {
       const matchesCat = category === 'All' || app.category === category;
       return matchesSearch && matchesCat;
     });
+    return matches;
   }, [catalog, search, category]);
 
   // Hero rows stay curated-only: generated apps appear in search and
@@ -304,10 +305,12 @@ export default function DiscoverView() {
                     highlightResults ? 'ring-1 ring-accent/50 bg-accent/[0.04] p-3 -m-3' : ''
                   }`}
                 >
-                <SectionTitle>
-                  {filtered.length} result{filtered.length !== 1 ? 's' : ''}
-                  {category !== 'All' ? ` in ${category}` : ''}
-                </SectionTitle>
+                <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
+                  <SectionTitle>
+                    {filtered.length} result{filtered.length !== 1 ? 's' : ''}
+                    {category !== 'All' ? ` in ${category}` : ''}
+                  </SectionTitle>
+                </div>
                 {filtered.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <div className="w-12 h-12 rounded-2xl bg-overlay/[0.04] border border-overlay/[0.08] flex items-center justify-center mb-4">

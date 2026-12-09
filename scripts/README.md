@@ -61,7 +61,34 @@ Valid categories: `Browsers`, `Windows Tweaks`, `Media & Video`, `Privacy`,
 Fields filled from the manifests: name, publisher, description, homepage,
 license, tags, latest version, installer SHA-256 and installer type. Fields
 from GitHub (when the manifest homepage is a GitHub repo): all-time download
-count across releases and the latest release tag/date.
+count across releases and the latest release tag/date. In the app, the
+download count is shown only in the expanded app detail view (a small
+"1.8M downloads" line under the app name); cards, search results and live
+WinGet search results never show one, and there is no download-based sorting.
+
+## Download history (`--prev`)
+
+For apps with GitHub release downloads the generator keeps a small history:
+
+- `downloadSnapshots`: `[{ "date": "YYYY-MM-DD", "count": N }]`, at most the
+  30 most recent entries. Today's count is appended, or replaces today's
+  entry when the generator runs twice on the same day.
+- `weeklyDelta`: growth versus the newest snapshot that is at least ~5 days
+  old (so a slightly late weekly run still finds a base point); `null` when
+  there is not enough history.
+
+The history is read from the previous output via `--prev`, which defaults to
+the existing `catalog.generated.json` when it is present:
+
+```bash
+node scripts/build-catalog.mjs                                   # uses ./catalog.generated.json if present
+node scripts/build-catalog.mjs --prev /path/to/old.catalog.json  # explicit previous file
+node scripts/build-catalog.mjs --prev none                       # start a fresh history
+```
+
+If the `--prev` file is missing or unreadable the run continues with a fresh
+history (a warning is printed). Apps without GitHub release downloads get no
+snapshot fields at all.
 
 ## Publishing `catalog.generated.json`
 

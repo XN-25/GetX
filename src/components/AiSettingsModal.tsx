@@ -15,8 +15,8 @@ const PROVIDERS: Array<{
   {
     id: 'gemini',
     label: 'Google Gemini',
-    defaultModel: 'gemini-3.8-flash',
-    presets: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'],
+    defaultModel: 'gemini-3.5-flash-lite',
+    presets: ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
   },
   {
     id: 'openai',
@@ -57,7 +57,7 @@ export default function AiSettingsModal() {
   const [config, setConfig] = useState<AiConfig>({
     provider: 'gemini',
     apiKey: '',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-3.5-flash-lite',
     baseUrl: '',
     enableWebGrounding: false,
   });

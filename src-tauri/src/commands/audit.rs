@@ -174,7 +174,6 @@ struct PsBatchResult {
 struct PsSigInfo {
     status: String,
     signer: Option<String>,
-    days_since_access: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,6 +190,110 @@ fn now_epoch_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn rot13(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'A'..='Z' => (((c as u8 - b'A') + 13) % 26 + b'A') as char,
+            'a'..='z' => (((c as u8 - b'a') + 13) % 26 + b'a') as char,
+            other => other,
+        })
+        .collect()
+}
+
+/// Comparison key for fuzzy app/exe matching: lowercase, alphanumerics only
+/// ("Quick Share" and "QuickShare" both become "quickshare").
+fn normalize_key(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+/// Last-run timestamps read from the Windows UserAssist log, which records
+/// actual user launches (ROT13-encoded paths; FILETIME at byte offset 60).
+///
+/// This is the only trustworthy "last used" signal: the file LastAccessTime
+/// is refreshed by every read of the executable (antivirus, indexing, even
+/// this audit's own signature scan), so it can never prove an app is unused.
+///
+/// Indexes: full path (lowercase) -> epoch secs, file name ("app.exe") ->
+/// epoch secs, normalized file stem -> epoch secs (exe and Start Menu
+/// shortcut records both feed the stem index). Newest record wins.
+struct UserAssistIndex {
+    by_path: HashMap<String, i64>,
+    by_name: HashMap<String, i64>,
+    by_stem: HashMap<String, i64>,
+}
+
+fn read_userassist_last_runs() -> UserAssistIndex {
+    let mut index = UserAssistIndex {
+        by_path: HashMap::new(),
+        by_name: HashMap::new(),
+        by_stem: HashMap::new(),
+    };
+    let now = now_epoch_secs();
+    let keep = |existing: &mut i64, secs: i64| {
+        if secs > *existing {
+            *existing = secs;
+        }
+    };
+
+    let hive = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(ua_root) =
+        hive.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist")
+    else {
+        return index;
+    };
+    for guid in ua_root.enum_keys().flatten() {
+        let Ok(count_key) = ua_root.open_subkey(format!(r"{guid}\Count")) else {
+            continue;
+        };
+        for (value_name, value) in count_key.enum_values().flatten() {
+            if value.vtype != REG_BINARY || value.bytes.len() < 68 {
+                continue;
+            }
+            let bytes = value.bytes;
+            let decoded = rot13(&value_name);
+            let lower = decoded.to_lowercase();
+            // .exe: direct executable launches. .lnk: Start Menu / desktop
+            // shortcut launches — most user launches go through a shortcut,
+            // so skipping .lnk records would miss exactly the apps that are
+            // opened normally. Shortcut records are indexed by their
+            // normalized basename stem only ("Quick Share.lnk" -> "quickshare").
+            let is_exe = lower.ends_with(".exe");
+            let is_lnk = lower.ends_with(".lnk");
+            if (!is_exe && !is_lnk) || bytes.len() < 68 {
+                continue;
+            }
+            let filetime = i64::from_le_bytes(bytes[60..68].try_into().unwrap_or([0; 8]));
+            if filetime <= 0 {
+                continue;
+            }
+            // FILETIME (100ns since 1601-01-01) -> unix epoch seconds.
+            let secs = filetime / 10_000_000 - 11_644_473_600;
+            if secs <= 0 || secs > now {
+                continue;
+            }
+            let Some(file_name) = decoded.rsplit(['\\', '/']).next() else {
+                continue;
+            };
+            let file_name = file_name.to_lowercase();
+            let stem = normalize_key(
+                Path::new(&file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(""),
+            );
+            if is_lnk {
+                if !stem.is_empty() {
+                    keep(index.by_stem.entry(stem).or_insert(0), secs);
+                }
+                continue;
+            }
+            if !stem.is_empty() {
+                keep(index.by_stem.entry(stem).or_insert(0), secs);
+            }
+            keep(index.by_name.entry(file_name).or_insert(0), secs);
+            keep(index.by_path.entry(lower).or_insert(0), secs);
+        }
+    }
+    index
 }
 
 fn audit_state_path() -> Result<PathBuf, String> {
@@ -224,12 +327,9 @@ fn save_state_file(state: &AuditStateFile) -> Result<(), String> {
 
 pub fn should_minimize_to_tray() -> bool {
     let state = load_state_file();
-    let settings = &state.settings;
-    // Hide to tray only when the tray itself or background reminders stay active;
-    // otherwise closing the window exits the app fully.
-    settings.minimize_to_tray
-        || settings.update_reminder != "off"
-        || settings.safety_reminder != "off"
+    // The toggle alone decides: enabled hides to tray (background reminders
+    // keep running), disabled exits the app fully.
+    state.settings.minimize_to_tray
 }
 
 #[tauri::command]
@@ -335,6 +435,31 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
             }
         }
 
+        // Last resort: many installers leave no DisplayIcon/App Paths entry
+        // but do fill InstallLocation — search that folder for the expected
+        // launcher or something named like the app.
+        if exe_path.is_none() {
+            if let Some(ref dir) = install_path {
+                let mut candidates: Vec<String> = catalog_entry
+                    .map(|c| {
+                        [Some(c.launch_exe.clone()), c.executable_name.clone()]
+                            .into_iter()
+                            .flatten()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let short_id = item.id.rsplit('.').next().unwrap_or(&item.id).to_string();
+                candidates.push(format!("{short_id}.exe"));
+                candidates.retain(|c| !c.trim().is_empty());
+                for candidate in candidates {
+                    if let Some(found) = find_exe_in_dir(dir, &candidate, 2) {
+                        exe_path = Some(found);
+                        break;
+                    }
+                }
+            }
+        }
+
         if let Some(ref ep) = exe_path {
             let s = ep.to_string_lossy().into_owned();
             if !exe_paths_for_ps.contains(&s) {
@@ -351,8 +476,17 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
         });
     }
 
-    // Run single batched PowerShell script for Authenticode signatures, last access, battery, and process stats
+    // Run single batched PowerShell script for Authenticode signatures, battery, and process stats
     let ps_data = run_batched_ps_audit(&exe_paths_for_ps).await?;
+
+    // Actual launch records for "last used" — see read_userassist_last_runs.
+    let userassist = tokio::task::spawn_blocking(read_userassist_last_runs)
+        .await
+        .unwrap_or_else(|_| UserAssistIndex {
+            by_path: HashMap::new(),
+            by_name: HashMap::new(),
+            by_stem: HashMap::new(),
+        });
 
     // Compute install folder sizes in blocking pool
     let paths_for_size: Vec<Option<PathBuf>> =
@@ -381,7 +515,66 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
             .map(|s| s.status.clone())
             .unwrap_or_else(|| "Unknown".to_string());
         let signer = sig_info.and_then(|s| s.signer.clone());
-        let days_since_last_use = sig_info.and_then(|s| s.days_since_access);
+
+        // Last used: newest actual launch record from UserAssist, matched by
+        // full exe path, then file name, then normalized stem. Apps whose exe
+        // could not be resolved (Store/MSIX, local entries) fall back to a
+        // normalized app-name / winget-id match. The file last-access time is
+        // deliberately ignored: every read of the executable (antivirus,
+        // indexing, this audit's own signature scan) refreshes it, so it can
+        // never prove an app is unused.
+        let now_secs = now_epoch_secs();
+        let exe_lower = exe_str.as_ref().map(|s| s.to_lowercase());
+        let exe_file_name = exe_str.as_ref().and_then(|s| {
+            Path::new(s).file_name().and_then(|f| f.to_str()).map(|f| f.to_lowercase())
+        });
+        let exe_stem = exe_file_name
+            .as_ref()
+            .and_then(|f| Path::new(f).file_stem())
+            .and_then(|s| s.to_str())
+            .map(normalize_key);
+
+        let mut last_used: Option<i64> = None;
+        if let Some(p) = &exe_lower {
+            if let Some(t) = userassist.by_path.get(p) {
+                last_used = Some(*t);
+            }
+        }
+        if let Some(f) = &exe_file_name {
+            if let Some(t) = userassist.by_name.get(f) {
+                if last_used.map_or(true, |cur| *t > cur) {
+                    last_used = Some(*t);
+                }
+            }
+        }
+        if let Some(st) = &exe_stem {
+            if let Some(t) = userassist.by_stem.get(st) {
+                if last_used.map_or(true, |cur| *t > cur) {
+                    last_used = Some(*t);
+                }
+            }
+        }
+        if last_used.is_none() {
+            let short_id = app
+                .winget_id
+                .as_deref()
+                .and_then(|id| id.rsplit('.').next())
+                .map(normalize_key);
+            let name_key = normalize_key(&app.name);
+            for key in [short_id.as_deref(), Some(name_key.as_str())]
+                .into_iter()
+                .flatten()
+            {
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(t) = userassist.by_stem.get(key) {
+                    last_used = Some(*t);
+                    break;
+                }
+            }
+        }
+        let days_since_last_use = last_used.map(|t| ((now_secs - t) / 86_400).max(0));
         let is_unused_60d = days_since_last_use.map(|d| d >= 60).unwrap_or(false);
 
         if signature_status == "Valid" {
@@ -616,16 +809,13 @@ async fn run_batched_ps_audit(exe_paths: &[String]) -> Result<PsBatchResult, Str
          $hasBattery = ((Get-CimInstance Win32_Battery | Measure-Object).Count -gt 0); \
          $sigs = @{{}}; \
          $paths = @({escaped_list}); \
-         $now = Get-Date; \
          foreach ($p in $paths) {{ \
            if (Test-Path -LiteralPath $p) {{ \
              $sig = Get-AuthenticodeSignature -LiteralPath $p; \
              $status = if ($sig.Status -eq 'Valid') {{ 'Valid' }} elseif ($sig.Status -eq 'NotSigned') {{ 'NotSigned' }} else {{ 'Unknown' }}; \
              $cn = $null; \
              if ($sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'CN=([^,]+)') {{ $cn = $Matches[1].Trim('\"') }}; \
-             $item = Get-Item -LiteralPath $p; \
-             $days = [int][Math]::Floor(($now - $item.LastAccessTime).TotalDays); \
-             $sigs[$p] = @{{ status = $status; signer = $cn; daysSinceAccess = $days }}; \
+             $sigs[$p] = @{{ status = $status; signer = $cn }}; \
            }} \
          }}; \
          $procs = @(Get-Process | Where-Object {{ $_.WorkingSet64 -gt 10485760 }} | ForEach-Object {{ \
@@ -664,6 +854,19 @@ async fn run_batched_ps_audit(exe_paths: &[String]) -> Result<PsBatchResult, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// UserAssist value names are ROT13-encoded paths; the decoder must
+    /// round-trip and leave non-letters untouched.
+    #[test]
+    fn rot13_decodes_userassist_names() {
+        assert_eq!(rot13("Pneq"), "Card");
+        // "C:\Program Files\Git\cmd\git.exe" encoded:
+        assert_eq!(
+            rot13("P:\\Cebtenz Svyrf\\Tvg\\pzq\\tvg.rkr"),
+            r"C:\Program Files\Git\cmd\git.exe"
+        );
+        assert_eq!(rot13("mspaint.exe"), "zfcnvag.rkr");
+    }
 
     /// A theme/onboarding save must never wipe audit data or reminder
     /// timestamps: load_state_file + save_state_file round-trips the whole

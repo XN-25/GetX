@@ -102,91 +102,193 @@ function matchSimpleIcon(
 function renderCustomBrandSvg(appId: string, dim: number): { bg: string; svg: ReactNode } | null {
   switch (appId) {
     case 'powertoys':
+      // Modern PowerToys mark (microsoft/PowerToys app icon): beige plate,
+      // dark gray rounded square, four-segment color strip and three small
+      // beige squares below — not the generic four-square Microsoft logo.
       return {
-        bg: '#1A1C23',
+        bg: '#E8DCC2',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2" fill="#00A4EF" />
-            <rect x="13" y="2.5" width="8.5" height="8.5" rx="2" fill="#7FBA00" />
-            <rect x="2.5" y="13" width="8.5" height="8.5" rx="2" fill="#FFB900" />
-            <rect x="13" y="13" width="8.5" height="8.5" rx="2" fill="#F25022" />
+            <rect x="3" y="3" width="18" height="18" rx="2.4" fill="#5E5E5E" />
+            <rect x="4.9" y="4.9" width="3.56" height="9.2" rx="0.7" fill="#E85D1D" />
+            <rect x="8.46" y="4.9" width="3.56" height="9.2" rx="0.7" fill="#FDE300" />
+            <rect x="12.02" y="4.9" width="3.56" height="9.2" rx="0.7" fill="#5CC930" />
+            <rect x="15.58" y="4.9" width="3.56" height="9.2" rx="0.7" fill="#199BE2" />
+            <rect x="4.9" y="15.8" width="3.4" height="3.4" rx="0.7" fill="#E8DCC2" />
+            <rect x="10.3" y="15.8" width="3.4" height="3.4" rx="0.7" fill="#E8DCC2" />
+            <rect x="15.7" y="15.8" width="3.4" height="3.4" rx="0.7" fill="#E8DCC2" />
           </svg>
         ),
       };
     case 'localsend':
+      // LocalSend mark: solid center dot inside a dashed ring. Official
+      // brand color is teal #008080 (localsend/localsend logo assets).
       return {
-        bg: '#0088A8',
+        bg: '#008080',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="9" stroke="#fff" strokeWidth="1.75" strokeOpacity="0.35" />
-            <circle cx="12" cy="12" r="5.5" stroke="#fff" strokeWidth="1.75" strokeOpacity="0.65" />
-            <path d="M12 7.5v9M8.5 11L12 7.5 15.5 11" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="12" cy="12" r="4.4" fill="#fff" />
+            <circle
+              cx="12"
+              cy="12"
+              r="8.9"
+              stroke="#fff"
+              strokeWidth="2.2"
+              strokeDasharray="4.6 2.4"
+              strokeLinecap="round"
+            />
           </svg>
         ),
       };
     case 'everything':
+      // voidtools Everything: orange magnifier, lens top-right, handle to
+      // the bottom-left (mirrors the official Everything.ico).
       return {
         bg: '#2D2B55',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <circle cx="10.5" cy="10.5" r="6" fill="#FF9F0A" fillOpacity="0.22" stroke="#FF9F0A" strokeWidth="2.2" />
-            <path d="M15.2 15.2L20 20" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" />
+            <circle cx="13" cy="10" r="6" stroke="#F28C1B" strokeWidth="2.4" />
+            <path
+              d="M10.4 13.6L4.6 19.4"
+              stroke="#F28C1B"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+            />
           </svg>
         ),
       };
     case 'handbrake':
+      // HandBrake's mascot icon: a pineapple and a cocktail glass
+      // (handbrake.fr favicon), simplified for small sizes.
       return {
-        bg: '#B93829',
+        bg: '#26262C',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <circle cx="12" cy="12" r="8.5" stroke="#fff" strokeWidth="1.8" />
-            <circle cx="12" cy="7.5" r="1.5" fill="#fff" />
-            <circle cx="16.2" cy="10.8" r="1.5" fill="#fff" />
-            <circle cx="14.5" cy="15.8" r="1.5" fill="#fff" />
-            <circle cx="9.5" cy="15.8" r="1.5" fill="#fff" />
-            <circle cx="7.8" cy="10.8" r="1.5" fill="#fff" />
-            <circle cx="12" cy="12" r="1.4" fill="#FFD166" />
+            <defs>
+              <clipPath id="hb-pine">
+                <ellipse cx="17" cy="15" rx="4" ry="5.4" />
+              </clipPath>
+            </defs>
+            {/* cocktail */}
+            <path d="M2.2 7h9.2l-4.6 5.4z" fill="#D8362A" />
+            <path
+              d="M2.2 7h9.2M6.8 12.4v4.4M4.6 18h4.4"
+              stroke="#E8E6E0"
+              strokeWidth="1.2"
+              strokeLinecap="round"
+            />
+            <circle cx="12.8" cy="6" r="1.7" fill="#59B34C" />
+            {/* pineapple: lattice clipped to the fruit body */}
+            <ellipse cx="17" cy="15" rx="4" ry="5.4" fill="#E8A33D" />
+            <g clipPath="url(#hb-pine)" stroke="#B4761F" strokeWidth="0.75">
+              <path d="M12.2 8.6l9.6 12.8M21.8 8.6l-9.6 12.8M17 9.2v12M12.7 15h8.6M13.8 11.4l6.4 8.6M20.2 11.4l-6.4 8.6" />
+            </g>
+            <path
+              d="M17 9.6c-1.6-1.7-1.4-3.9 0-5.3 1.4 1.4 1.6 3.6 0 5.3z"
+              fill="#4C9C3F"
+            />
+            <path
+              d="M15.4 9.8c-2.1-1-2.9-2.9-2.4-4.7 1.9.4 3.1 2.3 2.4 4.7z"
+              fill="#4C9C3F"
+            />
+            <path
+              d="M18.6 9.8c2.1-1 2.9-2.9 2.4-4.7-1.9.4-3.1 2.3-2.4 4.7z"
+              fill="#4C9C3F"
+            />
           </svg>
         ),
       };
     case 'upscayl':
+      // Upscayl mark: rounded square split into a checkerboard half and a
+      // gradient half, with a dark circle holding two triangles
+      // (upscayl/upscayl build/icon.png).
       return {
-        bg: '#5B21B6',
+        bg: '#304059',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <path
-              d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z"
-              fill="#fff"
+            <defs>
+              <linearGradient
+                id="up-panel"
+                x1="12"
+                y1="2"
+                x2="12"
+                y2="22"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0" stopColor="#87BDFF" />
+                <stop offset="1" stopColor="#498EC8" />
+              </linearGradient>
+              <clipPath id="up-clip">
+                <rect x="1.6" y="1.6" width="20.8" height="20.8" rx="5.2" />
+              </clipPath>
+            </defs>
+            <g clipPath="url(#up-clip)">
+              <rect x="1.6" y="1.6" width="20.8" height="20.8" fill="#87BDFF" />
+              {[0, 1, 2, 3].map(col =>
+                [0, 1, 2, 3, 4, 5, 6, 7].map(row =>
+                  (col + row) % 2 === 0 ? (
+                    <rect
+                      key={`up-${col}-${row}`}
+                      x={1.6 + col * 2.6}
+                      y={1.6 + row * 2.6}
+                      width="2.6"
+                      height="2.6"
+                      fill="#4791CE"
+                    />
+                  ) : null
+                )
+              )}
+              <rect x="12.2" y="1.6" width="10.2" height="20.8" fill="url(#up-panel)" />
+              <rect x="11.4" y="1.6" width="1.3" height="20.8" fill="#304059" />
+            </g>
+            <rect
+              x="1.6"
+              y="1.6"
+              width="20.8"
+              height="20.8"
+              rx="5.2"
+              stroke="#304059"
+              strokeWidth="1.1"
             />
-            <circle cx="18.5" cy="5.5" r="1.4" fill="#DDD6FE" />
+            <circle cx="12" cy="12" r="3" fill="#304059" />
+            <path d="M11.6 10.6v2.8L9.8 12z" fill="#87BDFF" />
+            <path d="M12.4 10.6v2.8L14.2 12z" fill="#87BDFF" />
           </svg>
         ),
       };
     case 'metrolist':
+      // Metrolist mark: white angular music note on black
+      // (MetrolistGroup/Metrolist launcher icon).
       return {
-        bg: '#D90429',
+        bg: '#0A0A0A',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
             <path
-              d="M9 17V7l9-2v10"
+              d="M11.3 13.9L12.4 4.6l5.9 5.6"
               stroke="#fff"
-              strokeWidth="2.1"
+              strokeWidth="2.4"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
-            <circle cx="6.5" cy="17.5" r="2.5" fill="#fff" />
-            <circle cx="15.5" cy="15.5" r="2.5" fill="#fff" />
+            <path
+              d="M6.1 13.9l2.6-2.6 2.6 2.6-2.6 2.6z"
+              stroke="#fff"
+              strokeWidth="2.1"
+              strokeLinejoin="miter"
+            />
           </svg>
         ),
       };
     case 'microsoft.visualstudiocode':
+      // Authentic VS Code ribbon (the simple-icons path Microsoft retired
+      // upstream) in the official blue, on white like the app-list icon.
       return {
-        bg: '#007ACC',
+        bg: '#FFFFFF',
         svg: (
           <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
             <path
-              d="M17.5 3.5L21 5.2v13.6l-3.5 1.7-9.2-8.5 9.2-8.5zM8.3 12L4.2 15.2 2.8 14l2.7-2-2.7-2 1.4-1.2L8.3 12z"
-              fill="#fff"
+              d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .325 8.74L3.899 12 .325 15.26a1 1 0 0 0 .002 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"
+              fill="#007ACC"
             />
           </svg>
         ),

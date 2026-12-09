@@ -22,5 +22,16 @@ export default defineConfig({
       : 'safari13',
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    // Split the heavy vendor libraries out of the app code: keeps each chunk
+    // under Vite's 500 kB advisory limit and lets app-only changes rebuild
+    // without invalidating the cached vendor chunk.
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom', 'react-router-dom', 'zustand'],
+          tauri: ['@tauri-apps/api', '@tauri-apps/plugin-autostart', '@tauri-apps/plugin-deep-link', '@tauri-apps/plugin-notification', '@tauri-apps/plugin-shell'],
+        },
+      },
+    },
   },
 })

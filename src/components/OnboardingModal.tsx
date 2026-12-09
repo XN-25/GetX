@@ -63,7 +63,7 @@ const AI_PROVIDERS: Array<{ id: AiProvider; label: string }> = [
 ];
 
 const AI_DEFAULT_MODEL: Record<AiProvider, string> = {
-  gemini: 'gemini-3.8-flash',
+  gemini: 'gemini-3.5-flash-lite',
   openai: 'gpt-6.1-terra',
   anthropic: 'claude-sonnet-5-5',
   ollama: 'gemma4:31b',
@@ -352,11 +352,14 @@ export default function OnboardingModal() {
                         className="absolute -inset-2 rounded-[24px] bg-accent/15 blur-xl pointer-events-none"
                       />
                       <div className="relative w-16 h-16 rounded-[20px] bg-surface border border-overlay/[0.1] shadow-[inset_0_1px_0_0_var(--hairline-top-soft)] flex items-center justify-center overflow-hidden">
+                        {/* The PNG carries its own black square background:
+                            fill the tile edge-to-edge so no black frame is
+                            visible around the rounded corners. */}
                         <img
                           src={appIconUrl}
                           alt="GetX app icon"
                           draggable={false}
-                          className="w-12 h-12 object-contain"
+                          className="w-full h-full object-cover"
                         />
                       </div>
                     </div>
@@ -738,13 +741,13 @@ export default function OnboardingModal() {
                       className={`flex items-start gap-2 px-3 py-2 rounded-xl text-xs border ${
                         aiTest.ok
                           ? 'bg-success/10 border-success/25 text-success'
-                          : 'bg-danger/60 border-danger text-danger'
+                          : 'bg-warning/10 border-warning/25 text-ink/80'
                       }`}
                     >
                       {aiTest.ok ? (
                         <CheckCircle2 size={13} className="mt-0.5 flex-shrink-0" />
                       ) : (
-                        <XCircle size={13} className="mt-0.5 flex-shrink-0" />
+                        <XCircle size={13} className="mt-0.5 flex-shrink-0 text-warning" />
                       )}
                       <span className="break-words">{aiTest.msg}</span>
                     </div>

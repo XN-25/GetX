@@ -61,17 +61,21 @@ export function useAutoUpdateScanner() {
   const scanningRef = useRef(false);
   const lastNotifiedBatchId = useRef<string | null>(null);
 
-  async function runScheduledScan() {
+  async function runScheduledScan(reason: 'open' | 'tick') {
     const store = useInstallStore.getState();
     if (scanningRef.current) return;
     if (!store.isQueueIdle()) return;
     if (store.batchSummary?.running) return;
 
     const prefs = store.updatePrefs;
+    // "Manual only" promises no automatic checks at all — honored.
     if (prefs.schedule === 'manual') return;
 
     const now = Date.now();
-    if (prefs.schedule !== 'onLaunch') {
+    // Every app open scans once, whatever the schedule: the interval gate
+    // below only applies to re-checks while the app keeps running. Analysis
+    // of the results (notifications, auto-updates) stays mode-gated.
+    if (reason === 'tick' && prefs.schedule !== 'onLaunch') {
       const threshold =
         prefs.schedule === 'daily'
           ? ONE_DAY_MS
@@ -167,15 +171,16 @@ export function useAutoUpdateScanner() {
     }
   }
 
-  // Launch check + overdue re-checks while running (also while hidden to tray).
+  // Scan on every app open + overdue re-checks while running (also while
+  // hidden to tray).
   useEffect(() => {
     if (!initialized || !updatePrefsLoaded) return;
 
     const timer = setTimeout(() => {
-      void runScheduledScan();
+      void runScheduledScan('open');
     }, 4000);
     const interval = setInterval(() => {
-      void runScheduledScan();
+      void runScheduledScan('tick');
     }, TICK_MS);
 
     return () => {

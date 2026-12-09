@@ -29,6 +29,23 @@ interface AppDetailViewProps {
   onBack: () => void;
 }
 
+/** True only for a real 64-hex-character SHA-256 digest; placeholders in the
+ *  bundled catalog must never be presented as verification. */
+function isValidSha256Hex(hash: string | undefined): boolean {
+  return typeof hash === 'string' && /^[0-9a-fA-F]{64}$/.test(hash.trim());
+}
+
+/** "1.8M downloads" line for the detail view header. Only rendered when a
+ *  count exists — apps without one (generated, live WinGet results) show
+ *  nothing, never a 0. */
+function downloadCountDisplay(app: CatalogApp): string | null {
+  const count = app.downloadCount ?? 0;
+  if (!count) return null;
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M downloads`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(0)}K downloads`;
+  return `${count} downloads`;
+}
+
 function MetaItem({ label, value, accent }: { label: string; value: string; accent?: boolean }) {
   return (
     <div className="flex flex-col items-center justify-center text-center px-3">
@@ -128,6 +145,15 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
   }, [app.screenshots, wingetDetails?.screenshots, wingetDetails?.previewImage, failedImages]);
 
   const isMsStoreSource = app.downloadLabel.toLowerCase() === 'msstore';
+  const isGeneratedOrWinget =
+    Boolean(app.isWingetResult) || (Boolean(app.source) && app.source !== 'curated');
+  const sourceLabel = app.isWingetResult
+    ? isMsStoreSource
+      ? 'MS Store'
+      : 'WinGet'
+    : app.source === 'custom'
+      ? 'Custom Catalog'
+      : 'WinGet';
 
   async function handleRunAiAnalysis() {
     if (!isAiConfigured || aiConfigError) {
@@ -194,6 +220,9 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
         <div className="flex-1 min-w-0">
           <h1 className="text-3xl font-bold text-ink leading-tight">{app.name}</h1>
           <p className="text-muted text-sm mt-1">{publisherDisplay}</p>
+          {downloadCountDisplay(app) && (
+            <p className="text-ink/40 text-xs mt-1">{downloadCountDisplay(app)}</p>
+          )}
           <p className="text-ink/50 text-sm mt-2 leading-relaxed">{app.tagline}</p>
           {app.source === 'custom' && (
             <span
@@ -239,13 +268,13 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
         style={{ background: 'var(--card-raised)' }}
       >
         <MetaItem
-          label={app.isWingetResult ? 'Source' : 'Total Installs'}
-          value={app.isWingetResult ? (isMsStoreSource ? 'MS Store' : 'WinGet') : app.downloadLabel}
+          label={isGeneratedOrWinget ? 'Source' : 'Total Installs'}
+          value={isGeneratedOrWinget ? sourceLabel : app.downloadLabel || '—'}
         />
         <MetaItem label="Safety Status" value={app.safetyStatus} accent />
-        <MetaItem label="Version" value={app.version} />
-        <MetaItem label="Architecture" value={app.arch} />
-        <MetaItem label="Package Size" value={app.size} />
+        <MetaItem label="Version" value={app.version || 'Latest'} />
+        <MetaItem label="Architecture" value={app.arch || '—'} />
+        <MetaItem label="Package Size" value={app.size || '—'} />
       </div>
 
       {/* Update mode override (only meaningful for installed apps) */}
@@ -480,7 +509,10 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
         </div>
       )}
 
-      {/* Security Verification Card */}
+      {/* Security Verification Card — curated data only. Generated and
+          custom-catalog apps have no signature/scan data, so the unverified
+          claims below must not be shown for them. */}
+      {(!app.source || app.source === 'curated') && (
       <div
         className="mx-8 mt-4 rounded-[20px] p-5"
         style={{ background: 'var(--card-raised)' }}
@@ -518,9 +550,52 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
           </div>
         </div>
       </div>
+      )}
 
-      {/* Store Version Diff Banner (curated catalog apps only) OR Source Info (dynamic WinGet results) */}
-      {app.isWingetResult ? (
+      {/* Source and verification (Stage 3b) — restrained, factual trust
+          info for every app. Semantic tokens only, no emojis. */}
+      <div className="mx-8 mt-4 rounded-[20px] p-5 bg-surface border border-overlay/[0.08]">
+        <h2 className="text-sm font-semibold text-ink mb-3 flex items-center gap-2">
+          <ShieldCheck size={16} className="text-ink/60" strokeWidth={1.75} />
+          Source and verification
+        </h2>
+        <div className="flex flex-col gap-2 text-xs text-muted leading-relaxed">
+          {app.source === 'custom' && (
+            <p className="text-warning font-medium">
+              From a custom catalog you added. Not reviewed by GetX.
+            </p>
+          )}
+          {app.wingetId && (
+            <p>
+              Installer is checked against the hash in its WinGet manifest
+              before it runs.
+            </p>
+          )}
+          {app.installMethod === 'portable_zip' && (
+            <p>
+              {isValidSha256Hex(app.sha256)
+                ? 'Download is verified against a SHA-256 checksum before it runs.'
+                : 'Hash not available for this download.'}
+            </p>
+          )}
+          {isValidSha256Hex(app.sha256) && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-ink/50">SHA-256:</span>
+              <code className="text-[11px] font-mono text-ink/70 break-all">
+                {app.sha256}
+              </code>
+              <CopyButton text={app.sha256} />
+            </div>
+          )}
+          <p className="text-ink/45">
+            This confirms the file matches what the publisher registered. It is
+            not a malware scan.
+          </p>
+        </div>
+      </div>
+
+      {/* Store Version Diff Banner (curated catalog apps only) OR Source Info (WinGet / generated / custom) */}
+      {isGeneratedOrWinget ? (
         <div
           className="mx-8 mt-4 mb-8 rounded-[20px] p-5 border border-overlay/[0.08]"
           style={{ background: 'var(--card-raised)' }}
@@ -531,10 +606,16 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
           </h2>
           <div className="flex items-center gap-2.5">
             <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-accent/15 text-accent border border-accent/25">
-              {isMsStoreSource ? 'Microsoft Store' : 'WinGet Repository'}
+              {app.isWingetResult
+                ? isMsStoreSource
+                  ? 'Microsoft Store'
+                  : 'WinGet Repository'
+                : app.source === 'custom'
+                  ? 'Custom Catalog'
+                  : 'WinGet Repository'}
             </span>
             <span className="text-xs text-ink/50">
-              Installed directly via Windows Package Manager ({app.wingetId})
+              Installed directly via Windows Package Manager ({app.wingetId ?? app.id})
             </span>
           </div>
         </div>

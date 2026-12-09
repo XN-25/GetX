@@ -139,25 +139,29 @@ pub async fn get_winget_details(winget_id: String) -> Result<WingetPackageDetail
     Ok(details)
 }
 
-/// Installs any WinGet package by its `winget_id` and `name` (for live search results).
+/// Installs any WinGet package by its `winget_id` and `name` (for live search results
+/// and generated/remote catalog entries). Optional `app_id` lets callers key progress
+/// events on a catalog ID that differs from `winget_id`.
 #[tauri::command]
 pub async fn install_winget_package(
     app: AppHandle,
     state: State<'_, AppState>,
     winget_id: String,
     name: String,
+    app_id: Option<String>,
 ) -> Result<(), String> {
-    let cancel_rx = state.register_install(&winget_id).await;
+    let phase_key = app_id.unwrap_or_else(|| winget_id.clone());
+    let cancel_rx = state.register_install(&phase_key).await;
     let cancel_check = cancel_rx.clone();
     let result =
-        run_winget_install_or_upgrade(&app, &state, &winget_id, &name, &winget_id, false, cancel_rx)
+        run_winget_install_or_upgrade(&app, &state, &phase_key, &name, &winget_id, false, cancel_rx)
             .await;
 
-    state.clear_install(&winget_id).await;
+    state.clear_install(&phase_key).await;
 
     if let Err(ref err) = result {
         if !*cancel_check.borrow() {
-            emit_progress(&app, &winget_id, "error", 0, err.clone());
+            emit_progress(&app, &phase_key, "error", 0, err.clone());
         }
     }
     result
@@ -678,6 +682,33 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
             if row.id.to_uppercase().starts_with("ARP\\") || row.name.trim().is_empty() {
                 continue;
             }
+            let norm_row_name = normalize_display_name(&row.name);
+            let row_is_msix = row.id.to_uppercase().starts_with("MSIX\\");
+            // winget can list the same installed app twice: once through its
+            // Add/Remove Programs entry (real winget id) and once as the MSIX
+            // package the same installer ships ("MSIX\\<family>", e.g. Quick
+            // Share appears as Google.QuickShare and MSIX\\NearbyShare_* with
+            // identical names and versions). Keep the actionable winget row
+            // and drop the MSIX twin.
+            if row_is_msix
+                && found
+                    .values()
+                    .any(|i| normalize_display_name(&i.name) == norm_row_name)
+            {
+                continue;
+            }
+            if !row_is_msix {
+                let msix_twin = found
+                    .iter()
+                    .find(|(_, i)| {
+                        normalize_display_name(&i.name) == norm_row_name
+                            && i.id.to_uppercase().starts_with("MSIX\\")
+                    })
+                    .map(|(k, _)| k.clone());
+                if let Some(twin_key) = msix_twin {
+                    found.remove(&twin_key);
+                }
+            }
             let (catalog_app, matched_by) = match_catalog_for_row(&row.id, &row.name);
             let app_id = if matched_by == Some("id") {
                 catalog_app
@@ -1162,7 +1193,12 @@ fn parse_winget_show(output: &str) -> WingetPackageDetails {
 
             match key_lower.as_str() {
                 "publisher" => details.publisher = Some(val_trimmed).filter(|s| !s.is_empty()),
-                "homepage" | "publisher url" => {
+                // Only the "Homepage" label is the app's own website. The
+                // "Publisher Url" label (e.g. Chatbox prints the author's
+                // personal site before its Homepage) must not feed the
+                // homepage field: it would override the catalog homepage in
+                // the detail view and render the wrong favicon/site link.
+                "homepage" => {
                     if details.homepage.is_none() && !val_trimmed.is_empty() {
                         details.homepage = Some(val_trimmed);
                     }
@@ -1377,6 +1413,8 @@ async fn resolve_screenshots(homepage: &str) -> Vec<String> {
     extract_website_images(&html, homepage.trim())
 }
 
+// Test-only helper: production code uses match_catalog_for_row instead.
+#[cfg(test)]
 fn match_catalog_row<'a>(app: &CatalogApp, rows: &'a [WingetRow]) -> Option<&'a WingetRow> {
     if let Some(ref winget_id) = app.winget_id {
         if let Some(exact) = rows.iter().find(|r| r.id.eq_ignore_ascii_case(winget_id)) {

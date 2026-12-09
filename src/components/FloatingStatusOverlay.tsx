@@ -1,13 +1,11 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { RotateCcw, X } from 'lucide-react';
-import catalogData from '../data/catalog.json';
 import { buildCatalogItemFromWinget, useInstallStore } from '../store/installStore';
 import type { CatalogApp } from '../types/catalog';
 import AppIcon from './AppIcon';
 
-const catalog = catalogData as CatalogApp[];
-
 export default function FloatingStatusOverlay() {
+  const catalog = useInstallStore(s => s.mergedCatalog);
   const activeJob = useInstallStore(s => s.activeJob);
   const queueLen = useInstallStore(s => s.queue.length);
   const activePhase = useInstallStore(s =>

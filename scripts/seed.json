@@ -4,6 +4,7 @@
     { "wingetId": "Anthropic.Claude", "category": "AI" },
     { "wingetId": "ElementLabs.LMStudio", "category": "AI" },
     { "wingetId": "Ollama.Ollama", "category": "AI" },
-    { "wingetId": "Jan.Jan", "category": "AI" }
+    { "wingetId": "Jan.Jan", "category": "AI" },
+    { "wingetId": "Bin-Huang.Chatbox", "category": "AI", "tagline": "Desktop AI client for ChatGPT, Claude, Gemini & more" }
   ]
 }

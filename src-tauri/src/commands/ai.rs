@@ -20,7 +20,7 @@ impl Default for AiConfig {
         Self {
             provider: "gemini".to_string(),
             api_key: String::new(),
-            model: "gemini-3.8-flash".to_string(),
+            model: "gemini-3.5-flash-lite".to_string(),
             base_url: String::new(),
             enable_web_grounding: false,
         }

@@ -17,26 +17,13 @@ import {
 import catalogData from '../data/catalog.json';
 import { sendTestNotification } from '../hooks/useReminderScheduler';
 import { useInstallStore } from '../store/installStore';
-import type {
-  CatalogApp,
-  ReminderSettings,
-  SafetyReminderFrequency,
-  UpdateReminderFrequency,
-} from '../types/catalog';
+import type { CatalogApp } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
 
 const catalog = catalogData as CatalogApp[];
 const catalogById = new Map(catalog.map(app => [app.id, app]));
 
 type AuditFilter = 'all' | 'unsigned' | 'unused';
-
-const DEFAULT_SETTINGS: ReminderSettings = {
-  updateReminder: 'daily',
-  safetyReminder: 'weekly',
-  minimizeToTray: true,
-  lastUpdateNotifiedAt: null,
-  lastSafetyNotifiedAt: null,
-};
 
 function formatSize(mb: number): string {
   if (mb <= 0) return '—';
@@ -77,8 +64,6 @@ export default function DashboardView() {
   const updates = useInstallStore(s => s.updates);
   const safetyAudit = useInstallStore(s => s.safetyAudit);
   const scanningAudit = useInstallStore(s => s.scanningAudit);
-  const reminderSettings = useInstallStore(s => s.reminderSettings) ?? DEFAULT_SETTINGS;
-  const saveReminderSettings = useInstallStore(s => s.saveReminderSettings);
   const runSafetyAudit = useInstallStore(s => s.runSafetyAudit);
   const uninstallApp = useInstallStore(s => s.uninstallApp);
   const pushToast = useInstallStore(s => s.pushToast);
@@ -523,7 +508,7 @@ export default function DashboardView() {
                               ? entry.daysSinceLastUse === 0
                                 ? 'Active today'
                                 : `${entry.daysSinceLastUse}d ago`
-                              : 'Access unknown'}
+                              : 'No usage data recorded'}
                           </span>
                         </div>
                       </div>
@@ -644,7 +629,7 @@ export default function DashboardView() {
       </div>
 
       {/* 5. Unused Apps (60d+) */}
-      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
         <div className="flex items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-2">
             <Clock size={15} className="text-ink/60" strokeWidth={1.75} />
@@ -678,7 +663,7 @@ export default function DashboardView() {
                     <div className="text-[11px] text-ink/45 mt-0.5">
                       {app.daysSinceLastUse !== null
                         ? `Last used ${app.daysSinceLastUse === 0 ? 'today' : `${app.daysSinceLastUse}d ago`}`
-                        : 'Last access unknown'}
+                        : 'No usage data recorded'}
                     </div>
                   </div>
 
@@ -691,95 +676,6 @@ export default function DashboardView() {
             })}
           </div>
         )}
-      </div>
-
-      {/* 6. Notification Reminders Card */}
-      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
-        <div className="flex items-center gap-2 mb-4">
-          <Bell size={15} className="text-ink/60" strokeWidth={1.75} />
-          <h2 className="text-sm font-semibold text-ink">Notification Reminders</h2>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Update Reminders */}
-          <div className="p-3.5 rounded-xl bg-inset border border-overlay/[0.06]">
-            <div className="text-xs font-medium text-ink mb-1">Update Reminders</div>
-            <p className="text-[11px] text-ink/40 mb-3">
-              Notify when desktop updates are available
-            </p>
-            <div className="flex items-center gap-1.5">
-              {(['daily', 'weekly', 'off'] as UpdateReminderFrequency[]).map(freq => (
-                <button
-                  key={freq}
-                  onClick={() =>
-                    void saveReminderSettings({ ...reminderSettings, updateReminder: freq })
-                  }
-                  className={`h-7 px-3 rounded-full text-xs font-medium capitalize transition ${
-                    reminderSettings.updateReminder === freq
-                      ? 'bg-ink text-canvas font-semibold'
-                      : 'bg-overlay/[0.05] text-ink/55 hover:text-ink'
-                  }`}
-                >
-                  {freq}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Safety & Cleanup Reminders */}
-          <div className="p-3.5 rounded-xl bg-inset border border-overlay/[0.06]">
-            <div className="text-xs font-medium text-ink mb-1">
-              Safety &amp; Cleanup Reminders
-            </div>
-            <p className="text-[11px] text-ink/40 mb-3">
-              Audit unsigned &amp; 60d+ unused apps
-            </p>
-            <div className="flex items-center gap-1.5">
-              {(['weekly', 'monthly', 'off'] as SafetyReminderFrequency[]).map(freq => (
-                <button
-                  key={freq}
-                  onClick={() =>
-                    void saveReminderSettings({ ...reminderSettings, safetyReminder: freq })
-                  }
-                  className={`h-7 px-3 rounded-full text-xs font-medium capitalize transition ${
-                    reminderSettings.safetyReminder === freq
-                      ? 'bg-ink text-canvas font-semibold'
-                      : 'bg-overlay/[0.05] text-ink/55 hover:text-ink'
-                  }`}
-                >
-                  {freq}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Minimize to Tray Toggle */}
-          <div className="p-3.5 rounded-xl bg-inset border border-overlay/[0.06] flex flex-col justify-between">
-            <div>
-              <div className="text-xs font-medium text-ink mb-1">
-                Minimize to Tray on Close
-              </div>
-              <p className="text-[11px] text-ink/40">
-                Keep GetX running quietly in the system tray for reminders
-              </p>
-            </div>
-            <button
-              onClick={() =>
-                void saveReminderSettings({
-                  ...reminderSettings,
-                  minimizeToTray: !reminderSettings.minimizeToTray,
-                })
-              }
-              className={`mt-3 self-start h-7 px-3.5 rounded-full text-xs font-semibold transition ${
-                reminderSettings.minimizeToTray
-                  ? 'bg-success/15 text-success border border-success/30'
-                  : 'bg-overlay/[0.06] text-ink/55 border border-overlay/[0.08]'
-              }`}
-            >
-              {reminderSettings.minimizeToTray ? 'Enabled' : 'Disabled'}
-            </button>
-          </div>
-        </div>
       </div>
     </div>
   );

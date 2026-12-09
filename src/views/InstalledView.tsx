@@ -1,13 +1,8 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Laptop, LayoutGrid, Link2, RefreshCw, Search, Trash2 } from 'lucide-react';
-import catalogData from '../data/catalog.json';
 import { useInstallStore } from '../store/installStore';
-import type { CatalogApp } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
 import BatchSummaryBanner from '../components/BatchSummaryBanner';
-
-const catalog = catalogData as CatalogApp[];
-const catalogById = new Map(catalog.map(app => [app.id, app]));
 
 type FilterTab = 'all' | 'curated' | 'portable';
 
@@ -31,6 +26,11 @@ export default function InstalledView() {
   const openImportModal = useInstallStore(s => s.openImportModal);
   const showSystem = useInstallStore(s => s.showSystemComponents);
   const setShowSystem = useInstallStore(s => s.setShowSystemComponents);
+  const mergedCatalog = useInstallStore(s => s.mergedCatalog);
+  const catalogById = useMemo(
+    () => new Map(mergedCatalog.map(app => [app.id, app])),
+    [mergedCatalog]
+  );
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
@@ -337,7 +337,7 @@ export default function InstalledView() {
           )}
 
           {filteredList.map(info => {
-            const catalogApp = catalogById.get(info.appId);
+            const catalogApp = catalogById.get(info.catalogId ?? info.appId);
             const displayName = catalogApp?.name ?? info.name;
             const initial =
               catalogApp?.iconInitial ??
@@ -519,7 +519,7 @@ export default function InstalledView() {
               {allInstalled
                 .filter(item => effectiveBatchSelection.has(item.appId))
                 .map(item => {
-                  const catalogApp = catalogById.get(item.appId);
+                  const catalogApp = catalogById.get(item.catalogId ?? item.appId);
                   return (
                     <div
                       key={item.appId}

@@ -1,14 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw, Zap } from 'lucide-react';
-import catalogData from '../data/catalog.json';
 import { UPDATE_MODE_LABELS, resolveUpdateMode, useInstallStore } from '../store/installStore';
-import type { CatalogApp, UpdateMode } from '../types/catalog';
+import type { UpdateMode } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
 import BatchSummaryBanner from '../components/BatchSummaryBanner';
 
-const catalog = catalogData as CatalogApp[];
-
 export default function UpdatesView() {
+  const catalog = useInstallStore(s => s.mergedCatalog);
   const updates = useInstallStore(s => s.updates);
   const checkingUpdates = useInstallStore(s => s.checkingUpdates);
   const updatesError = useInstallStore(s => s.updatesError);

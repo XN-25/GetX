@@ -1,8 +1,24 @@
 import { useEffect, useState } from 'react';
-import { CloudDownload, Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
+import { Bell, CloudDownload, Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { useInstallStore } from '../store/installStore';
-import type { ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
+import type {
+  ReminderSettings,
+  SafetyReminderFrequency,
+  ThemePreference,
+  UpdateMode,
+  UpdateReminderFrequency,
+  UpdateSchedule,
+} from '../types/catalog';
+
+/** Shown before the persisted reminder settings load. */
+const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
+  updateReminder: 'daily',
+  safetyReminder: 'weekly',
+  minimizeToTray: true,
+  lastUpdateNotifiedAt: null,
+  lastSafetyNotifiedAt: null,
+};
 
 const THEME_OPTIONS: Array<{ id: ThemePreference; label: string }> = [
   { id: 'system', label: 'System' },
@@ -40,8 +56,10 @@ export default function SettingsView() {
   const theme = useInstallStore(s => s.theme);
   const setTheme = useInstallStore(s => s.setTheme);
   const setOnboardingOpen = useInstallStore(s => s.setOnboardingOpen);
-  const resetOnboarding = useInstallStore(s => s.resetOnboarding);
   const pushToast = useInstallStore(s => s.pushToast);
+  const reminderSettings =
+    useInstallStore(s => s.reminderSettings) ?? DEFAULT_REMINDER_SETTINGS;
+  const saveReminderSettings = useInstallStore(s => s.saveReminderSettings);
   const updatePrefs = useInstallStore(s => s.updatePrefs);
   const setUpdateSchedule = useInstallStore(s => s.setUpdateSchedule);
   const setGlobalUpdateMode = useInstallStore(s => s.setGlobalUpdateMode);
@@ -311,6 +329,88 @@ export default function SettingsView() {
         </label>
       </div>
 
+      {/* Notifications & tray: reminder frequencies + close-to-tray behavior */}
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
+        <div className="flex items-center gap-2 mb-4">
+          <Bell size={15} className="text-ink/[0.6]" strokeWidth={1.75} />
+          <h2 className="text-sm font-semibold text-ink">Notifications &amp; tray</h2>
+        </div>
+
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink/45 mb-2">
+          Update reminders
+        </h3>
+        <div className="flex items-center gap-1.5 mb-4">
+          {(['daily', 'weekly', 'off'] as UpdateReminderFrequency[]).map(freq => (
+            <button
+              key={freq}
+              onClick={() =>
+                void saveReminderSettings({ ...reminderSettings, updateReminder: freq })
+              }
+              aria-pressed={reminderSettings.updateReminder === freq}
+              className={`h-8 px-4 rounded-full text-xs font-medium capitalize transition duration-150 ${
+                reminderSettings.updateReminder === freq
+                  ? 'bg-ink text-canvas font-semibold'
+                  : 'bg-overlay/[0.05] text-ink/[0.55] hover:text-ink hover:bg-overlay/[0.1]'
+              }`}
+            >
+              {freq}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-muted mb-4">
+          Notify when desktop updates are available.
+        </p>
+
+        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink/45 mb-2">
+          Safety &amp; cleanup reminders
+        </h3>
+        <div className="flex items-center gap-1.5 mb-4">
+          {(['weekly', 'monthly', 'off'] as SafetyReminderFrequency[]).map(freq => (
+            <button
+              key={freq}
+              onClick={() =>
+                void saveReminderSettings({ ...reminderSettings, safetyReminder: freq })
+              }
+              aria-pressed={reminderSettings.safetyReminder === freq}
+              className={`h-8 px-4 rounded-full text-xs font-medium capitalize transition duration-150 ${
+                reminderSettings.safetyReminder === freq
+                  ? 'bg-ink text-canvas font-semibold'
+                  : 'bg-overlay/[0.05] text-ink/[0.55] hover:text-ink hover:bg-overlay/[0.1]'
+              }`}
+            >
+              {freq}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-muted mb-4">
+          Audit unsigned &amp; 60d+ unused apps.
+        </p>
+
+        <label className="flex items-center justify-between gap-4 cursor-pointer select-none">
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-ink">
+              Minimize to tray on close
+            </span>
+            <span className="block text-[11px] text-muted mt-0.5">
+              Keep GetX running quietly in the system tray for reminders. When
+              off, closing the window quits the app.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            checked={reminderSettings.minimizeToTray}
+            onChange={e =>
+              void saveReminderSettings({
+                ...reminderSettings,
+                minimizeToTray: e.target.checked,
+              })
+            }
+            aria-label="Minimize to tray on close"
+            className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
+          />
+        </label>
+      </div>
+
       {/* Catalog: built-in + default hosted + custom sources */}
       <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
         <div className="flex items-center justify-between gap-3 mb-4">
@@ -436,8 +536,7 @@ export default function SettingsView() {
       <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
         <h2 className="text-sm font-semibold text-ink mb-1">Getting started</h2>
         <p className="text-xs text-muted mb-3">
-          Replay the walkthrough of GetX basics, or reset the first-run flag for
-          testing.
+          Replay the walkthrough of GetX basics.
         </p>
         <div className="flex items-center gap-2">
           <button
@@ -447,20 +546,6 @@ export default function SettingsView() {
             className="h-8 px-4 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/[0.8] border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors"
           >
             Replay guide
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              void resetOnboarding();
-              pushToast({
-                message: 'Guide reset — it will appear on the next launch.',
-                type: 'info',
-              });
-            }}
-            title="Sets onboarding_completed to false so the guide shows on next launch"
-            className="h-8 px-4 rounded-full text-xs font-medium bg-warning/10 text-warning border border-warning/25 hover:bg-warning/20 transition-colors"
-          >
-            Reset guide (testing)
           </button>
         </div>
       </div>

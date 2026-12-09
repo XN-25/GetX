@@ -158,6 +158,25 @@ function normalizeGeneratedApp(raw: unknown, origin: CatalogOrigin): CatalogApp 
     tags,
     latestVersion,
     updatedAt: asString(r.updatedAt),
+    // Stage 3b: download history passthrough. A missing or malformed field
+    // never rejects the entry — it is simply not shown.
+    downloadSnapshots: Array.isArray(r.downloadSnapshots)
+      ? r.downloadSnapshots
+          .filter(
+            (s): s is { date: string; count: number } =>
+              typeof s === 'object' &&
+              s !== null &&
+              typeof (s as { date?: unknown }).date === 'string' &&
+              typeof (s as { count?: unknown }).count === 'number'
+          )
+          .map(s => ({ date: s.date, count: s.count }))
+      : undefined,
+    weeklyDelta:
+      typeof r.weeklyDelta === 'number'
+        ? r.weeklyDelta
+        : r.weeklyDelta === null
+          ? null
+          : undefined,
     source: origin,
   };
 }
@@ -588,27 +607,43 @@ export const useInstallStore = create<InstallState>((set, get) => {
       messages: { ...s.messages, [nextJob.appId]: 'Starting...' },
     }));
 
-    const cmd =
-      nextJob.kind === 'upgrade'
-        ? 'upgrade_app'
-        : nextJob.kind === 'winget_package'
-          ? 'install_winget_package'
-          : 'install_app';
-
-    const args =
-      nextJob.kind === 'winget_package'
-        ? { wingetId: nextJob.appId, name: nextJob.name ?? nextJob.appId }
-        : nextJob.kind === 'upgrade'
-          ? {
-              appId: nextJob.appId,
-              wingetId: nextJob.wingetId ?? null,
-              name: nextJob.name ?? null,
-            }
-          : { appId: nextJob.appId };
+    let cmd: string;
+    let args: Record<string, unknown>;
+    if (nextJob.kind === 'upgrade') {
+      cmd = 'upgrade_app';
+      args = {
+        appId: nextJob.appId,
+        wingetId: nextJob.wingetId ?? null,
+        name: nextJob.name ?? null,
+      };
+    } else if (nextJob.kind === 'winget_package') {
+      cmd = 'install_winget_package';
+      args = { wingetId: nextJob.appId, name: nextJob.name ?? nextJob.appId };
+    } else if (catalogMap.has(nextJob.appId)) {
+      cmd = 'install_app';
+      args = { appId: nextJob.appId };
+    } else {
+      // Generated/remote catalog apps install only via their wingetId.
+      const mergedApp = get().mergedCatalog.find(a => a.id === nextJob.appId);
+      if (mergedApp?.wingetId) {
+        cmd = 'install_winget_package';
+        args = {
+          wingetId: mergedApp.wingetId,
+          name: mergedApp.name,
+          appId: mergedApp.id,
+        };
+      } else {
+        cmd = 'install_app';
+        args = { appId: nextJob.appId };
+      }
+    }
 
     try {
       await invoke(cmd, args);
-      const catalogApp = catalogMap.get(nextJob.appId) ?? get().wingetMeta[nextJob.appId];
+      const catalogApp =
+        catalogMap.get(nextJob.appId) ??
+        get().mergedCatalog.find(a => a.id === nextJob.appId) ??
+        get().wingetMeta[nextJob.appId];
 
       const successName =
         nextJob.name ??
@@ -639,7 +674,10 @@ export const useInstallStore = create<InstallState>((set, get) => {
           isCurated: Boolean(catalogMap.get(nextJob.appId)),
           isPortable,
           availableVersion: '',
-          catalogId: existingInstalled?.catalogId ?? null,
+          catalogId:
+            catalogApp && !catalogApp.isWingetResult
+              ? catalogApp.id
+              : existingInstalled?.catalogId ?? null,
           matchedBy: existingInstalled?.matchedBy ?? null,
           isSystem: existingInstalled?.isSystem ?? false,
         };
@@ -684,6 +722,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
         const appName =
           nextJob.name ??
           catalogMap.get(nextJob.appId)?.name ??
+          get().mergedCatalog.find(a => a.id === nextJob.appId)?.name ??
           get().wingetMeta[nextJob.appId]?.name ??
           nextJob.appId;
         get().pushToast({
@@ -866,7 +905,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
         return;
       }
       // User-entered URL: fetch right away (not throttled, errors surfaced).
-      await get().fetchCatalogSource('custom', { silent: true });
+      await get().fetchCatalogSource('custom', { silent: false });
     },
 
     setDefaultCatalogEnabled: async (enabled: boolean) => {
@@ -936,7 +975,9 @@ export const useInstallStore = create<InstallState>((set, get) => {
           fetchedAt: number;
           apps: unknown;
         } | null>('read_remote_catalog_cache', { source });
-        if (!cache?.apps) return;
+        const expectedUrl =
+          source === 'default' ? DEFAULT_CATALOG_URL : get().customCatalogUrl;
+        if (!cache?.apps || cache.url !== expectedUrl) return;
         const apps = parseGeneratedCatalog(cache.apps, source);
         set(
           source === 'default'
@@ -1150,6 +1191,11 @@ export const useInstallStore = create<InstallState>((set, get) => {
         get().scanInstalledApps(),
         get().loadAuditData(),
       ]);
+
+      // The safety audit (signature check + 60+ day unused scan) re-runs on
+      // every app open, whatever the reminder schedule — only its
+      // notification is threshold-gated (see useReminderScheduler).
+      void get().runSafetyAudit();
     },
 
     loadAuditData: async () => {
@@ -1706,15 +1752,19 @@ export const useInstallStore = create<InstallState>((set, get) => {
     },
 
     openApp: async (appId: string, wingetId?: string, name?: string) => {
+      const catalogApp =
+        catalogMap.get(appId) ??
+        get().mergedCatalog.find(a => a.id === appId) ??
+        get().wingetMeta[appId];
       try {
         await invoke('open_app', {
           appId,
-          wingetId: wingetId ?? null,
-          launchExe: null,
-          name: name ?? null,
+          wingetId: wingetId ?? catalogApp?.wingetId ?? null,
+          launchExe: catalogApp?.launchExe || null,
+          name: name ?? catalogApp?.name ?? null,
         });
       } catch (err) {
-        const appName = name ?? catalogMap.get(appId)?.name ?? appId;
+        const appName = name ?? catalogApp?.name ?? appId;
         const msg = typeof err === 'string' ? err : String(err);
         get().pushToast({
           message: `Could not open ${appName}: ${msg}`,
