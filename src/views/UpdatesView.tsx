@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw, Zap } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw, Sparkles, Zap } from 'lucide-react';
 import { UPDATE_MODE_LABELS, resolveUpdateMode, useInstallStore } from '../store/installStore';
+import { useSelfUpdateStore } from '../store/selfUpdateStore';
 import type { UpdateMode } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
 import BatchSummaryBanner from '../components/BatchSummaryBanner';
@@ -204,6 +205,8 @@ export default function UpdatesView() {
 
           <BatchSummaryBanner />
 
+          <SelfUpdateBanner />
+
           {/* Select-all row */}
           <label className="flex items-center gap-2.5 px-1 pb-1 select-none cursor-pointer w-fit">
             <input
@@ -361,6 +364,80 @@ export default function UpdatesView() {
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Stage 4: GetX self-update banner. Shown only when a new version exists
+ *  (silent startup check or the Settings button found one). Downloading and
+ *  restarting both require explicit clicks — the app is never force-updated. */
+function SelfUpdateBanner() {
+  const status = useSelfUpdateStore(s => s.status);
+  const version = useSelfUpdateStore(s => s.version);
+  const notes = useSelfUpdateStore(s => s.notes);
+  const progress = useSelfUpdateStore(s => s.progress);
+  const downloadAndInstall = useSelfUpdateStore(s => s.downloadAndInstall);
+  const restartNow = useSelfUpdateStore(s => s.restartNow);
+  const dismiss = useSelfUpdateStore(s => s.dismiss);
+
+  if (status !== 'available' && status !== 'downloading' && status !== 'ready') return null;
+
+  return (
+    <div className="px-4 py-3.5 rounded-2xl bg-accent/[0.07] border border-accent/25">
+      <div className="flex items-start gap-3">
+        <Sparkles size={15} className="text-accent flex-shrink-0 mt-0.5" strokeWidth={1.75} />
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-semibold text-ink">
+            {status === 'ready'
+              ? `GetX ${version} downloaded — restart to finish installing`
+              : status === 'downloading'
+                ? `Downloading GetX ${version}…`
+                : `GetX ${version} is available`}
+          </div>
+          {notes && (
+            <p className="text-xs text-ink/60 mt-1 leading-relaxed whitespace-pre-line line-clamp-4">
+              {notes}
+            </p>
+          )}
+          {status === 'downloading' && (
+            <div className="mt-2 h-1.5 w-full max-w-sm rounded-full bg-overlay/[0.08] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-accent transition-all"
+                style={{ width: `${progress ?? 5}%` }}
+              />
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2 flex-shrink-0">
+          {status === 'available' && (
+            <>
+              <button
+                type="button"
+                onClick={dismiss}
+                className="h-7 px-3.5 rounded-full text-xs font-medium bg-overlay/[0.06] text-ink/70 border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors"
+              >
+                Later
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadAndInstall()}
+                className="h-7 px-3.5 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+              >
+                Download and install
+              </button>
+            </>
+          )}
+          {status === 'ready' && (
+            <button
+              type="button"
+              onClick={() => void restartNow()}
+              className="h-7 px-3.5 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+            >
+              Restart now
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

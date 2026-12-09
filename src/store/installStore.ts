@@ -489,7 +489,6 @@ interface InstallState {
   loadCachedCatalog: (source: 'default' | 'custom') => Promise<void>;
   refreshCatalog: (opts?: { silent?: boolean }) => Promise<boolean>;
   completeOnboarding: () => Promise<void>;
-  resetOnboarding: () => Promise<void>;
   setOnboardingOpen: (open: boolean) => void;
   dismissWingetBanner: () => void;
   dismissToast: (id: string) => void;
@@ -1037,13 +1036,6 @@ export const useInstallStore = create<InstallState>((set, get) => {
     },
 
     setOnboardingOpen: (open: boolean) => set({ onboardingOpen: open }),
-
-    // Testing helper: clears onboarding_completed so the guide shows again on
-    // the next launch. Persists via save_ui_config like completeOnboarding.
-    resetOnboarding: async () => {
-      set({ onboardingCompleted: false });
-      await persistUiConfig(get());
-    },
 
     setAiAnalysisCache: (key: string, analysis: AiAppAnalysis) =>
       set(s => ({ aiAnalysisCache: { ...s.aiAnalysisCache, [key]: analysis } })),

@@ -65,6 +65,8 @@ pub fn run() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         // Registers the Run-key entry with the --minimized argument so an
         // autostart launch is distinguishable from a normal one.
         .plugin(tauri_plugin_autostart::init(

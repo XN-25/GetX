@@ -18,6 +18,7 @@ import UpdatesView from './views/UpdatesView';
 import InstalledView from './views/InstalledView';
 import SettingsView from './views/SettingsView';
 import { useReminderScheduler } from './hooks/useReminderScheduler';
+import { useSelfUpdateStore } from './store/selfUpdateStore';
 import { useAutoUpdateScanner } from './hooks/useAutoUpdateScanner';
 import { useInstallStore, type NavSection } from './store/installStore';
 import { decodeShareInput } from './utils/shareCodec';
@@ -117,6 +118,16 @@ export default function App() {
 
   useReminderScheduler();
   useAutoUpdateScanner();
+
+  // Stage 4: silent self-update check shortly after launch. Failures
+  // (offline, GitHub unreachable, bad manifest) are swallowed here on
+  // purpose — the user only sees anything when an update actually exists.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void useSelfUpdateStore.getState().check({ silent: true });
+    }, 8000);
+    return () => clearTimeout(t);
+  }, []);
 
   const showWingetBanner =
     wingetStatus !== null && !wingetStatus.available && !wingetBannerDismissed;

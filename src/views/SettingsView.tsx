@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bell, CloudDownload, Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { useInstallStore } from '../store/installStore';
+import { useSelfUpdateStore } from '../store/selfUpdateStore';
 import type {
   ReminderSettings,
   SafetyReminderFrequency,
@@ -549,6 +550,63 @@ export default function SettingsView() {
           </button>
         </div>
       </div>
+
+      {/* GetX self-update (Stage 4) */}
+      <SelfUpdateCard />
+    </div>
+  );
+}
+
+/** Manual "Check for GetX updates" card; the available-update UI itself lives
+ *  in the Updates view. Silent startup checks never surface here. */
+function SelfUpdateCard() {
+  const status = useSelfUpdateStore(s => s.status);
+  const version = useSelfUpdateStore(s => s.version);
+  const error = useSelfUpdateStore(s => s.error);
+  const checking = useSelfUpdateStore(s => s.checking);
+  const check = useSelfUpdateStore(s => s.check);
+  const pushToast = useInstallStore(s => s.pushToast);
+
+  async function handleCheck() {
+    await check({});
+    const s = useSelfUpdateStore.getState();
+    if (s.status === 'upToDate') {
+      pushToast({ message: 'GetX is up to date.', type: 'info' });
+    } else if (s.status === 'available') {
+      pushToast({
+        message: `GetX ${s.version} is available — see the Updates tab.`,
+        type: 'info',
+      });
+    } else if (s.status === 'error') {
+      pushToast({ message: `Update check failed: ${s.error ?? 'unknown error'}`, type: 'error' });
+    }
+  }
+
+  const statusLabel =
+    status === 'available'
+      ? `Update available: GetX ${version ?? ''}`
+      : status === 'upToDate'
+        ? 'You are on the latest version.'
+        : status === 'error'
+          ? `Last check failed: ${error ?? 'unknown error'}`
+          : status === 'downloading'
+            ? 'Downloading update…'
+            : status === 'ready'
+              ? 'Update downloaded — restart to apply.'
+              : 'Checked automatically on startup.';
+
+  return (
+    <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
+      <h2 className="text-sm font-semibold text-ink mb-1">GetX updates</h2>
+      <p className="text-xs text-muted mb-3">{statusLabel}</p>
+      <button
+        type="button"
+        onClick={() => void handleCheck()}
+        disabled={checking || status === 'downloading'}
+        className="h-8 px-4 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/[0.8] border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors disabled:opacity-50"
+      >
+        {checking ? 'Checking…' : 'Check for GetX updates'}
+      </button>
     </div>
   );
 }
