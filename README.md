@@ -32,7 +32,7 @@ The in-app updater points at `https://github.com/XN-25/GetX/releases/latest/down
 4. Push both: `git push && git push origin vX.Y.Z`
 5. The Action builds and publishes the release; running apps pick it up on their next update check.
 
-Tags with a hyphen (e.g. `v0.2.0-beta.1`) publish as GitHub pre-releases; plain tags publish as stable. The updater uses semver, so pre-release builds are offered to older versions and stable releases supersede betas.
+Tags with a hyphen (e.g. `v0.2.0-beta.1`) publish as GitHub pre-releases; plain tags publish as stable. Note the **app version itself must be numeric-only** (`0.2.0`) — the MSI bundler rejects pre-release suffixes. To ship another beta, bump the numeric version (e.g. `0.2.1`) and tag it `v0.2.1-beta.2`; the updater compares versions, so a re-tag of the same version would not be offered to existing installs.
 
 The updater signing key is **not** in the repo. Add these two secrets in GitHub → Settings → Secrets and variables → Actions:
 
