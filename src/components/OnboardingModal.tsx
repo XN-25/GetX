@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
 import type { AiConfig, AiProvider, ThemePreference, UpdateMode, UpdateSchedule } from '../types/catalog';
-import appIconUrl from '../../app-icon.png';
+import appIconUrl from '../../src-tauri/icons/app-icon-squircle.png';
 
 const STEPS = [
   'Welcome',
@@ -351,15 +351,14 @@ export default function OnboardingModal() {
                         aria-hidden="true"
                         className="absolute -inset-2 rounded-[24px] bg-accent/15 blur-xl pointer-events-none"
                       />
-                      <div className="relative w-16 h-16 rounded-[20px] bg-surface border border-overlay/[0.1] shadow-[inset_0_1px_0_0_var(--hairline-top-soft)] flex items-center justify-center overflow-hidden">
-                        {/* The PNG carries its own black square background:
-                            fill the tile edge-to-edge so no black frame is
-                            visible around the rounded corners. */}
+                      <div className="relative w-16 h-16 flex items-center justify-center">
+                        {/* The squircle PNG carries its own shape and
+                            transparent corners — no frame or tile needed. */}
                         <img
                           src={appIconUrl}
                           alt="GetX app icon"
                           draggable={false}
-                          className="w-full h-full object-cover"
+                          className="w-16 h-16 object-contain"
                         />
                       </div>
                     </div>

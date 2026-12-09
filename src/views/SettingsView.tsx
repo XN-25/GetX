@@ -111,11 +111,9 @@ export default function SettingsView() {
   // Catalog section: one row per source, each with its own status.
   const mergedCatalog = useInstallStore(s => s.mergedCatalog);
   const setCustomCatalogUrl = useInstallStore(s => s.setCustomCatalogUrl);
-  const setDefaultCatalogEnabled = useInstallStore(s => s.setDefaultCatalogEnabled);
   const refreshCatalog = useInstallStore(s => s.refreshCatalog);
   const catalogRefreshing = useInstallStore(s => s.catalogRefreshing);
   const defaultCatalog = useInstallStore(s => s.defaultCatalog);
-  const defaultCatalogEnabled = useInstallStore(s => s.defaultCatalogEnabled);
   const defaultCatalogLastRefreshed = useInstallStore(s => s.defaultCatalogLastRefreshed);
   const customCatalog = useInstallStore(s => s.customCatalog);
   const customCatalogUrl = useInstallStore(s => s.customCatalogUrl);
@@ -460,24 +458,17 @@ export default function SettingsView() {
           </span>
         </div>
 
-        {/* Default hosted source */}
+        {/* Default hosted source (always on — no toggle) */}
         <div className="flex items-center justify-between gap-4 px-3.5 py-3 rounded-xl bg-inset border border-overlay/[0.08] mb-2">
           <div className="min-w-0">
             <div className="text-xs font-semibold text-ink">Default catalog</div>
             <div className="text-[11px] text-muted mt-0.5 truncate">
-              {defaultCatalogEnabled
-                ? `${defaultCatalog.length} app${defaultCatalog.length !== 1 ? 's' : ''} · refreshed ${refreshedLabel(defaultCatalogLastRefreshed)}`
-                : 'Turned off'}
+              {`${defaultCatalog.length} app${defaultCatalog.length !== 1 ? 's' : ''} · refreshed ${refreshedLabel(defaultCatalogLastRefreshed)}`}
             </div>
           </div>
-          <input
-            type="checkbox"
-            checked={defaultCatalogEnabled}
-            onChange={e => void setDefaultCatalogEnabled(e.target.checked)}
-            aria-label="Fetch the default hosted catalog"
-            title="Fetch the default hosted catalog in the background"
-            className="h-4 w-4 accent-accent cursor-pointer flex-shrink-0"
-          />
+          <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-overlay/[0.06] text-ink/50 border border-overlay/[0.08] flex-shrink-0">
+            Always on
+          </span>
         </div>
 
         {/* Custom source */}
@@ -528,7 +519,7 @@ export default function SettingsView() {
 
         <p className="text-[11px] text-muted mt-3">
           <span className="font-semibold text-ink/80">{mergedCatalog.length} apps loaded</span>{' '}
-          (built-in {builtinCount} · default {defaultCatalogEnabled ? defaultCatalog.length : 0} ·
+          (built-in {builtinCount} · default {defaultCatalog.length} ·
           custom {customCatalog.length}).
         </p>
       </div>
