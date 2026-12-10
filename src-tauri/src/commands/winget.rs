@@ -64,6 +64,49 @@ fn winget_tokio_cmd() -> tokio::process::Command {
     no_window_tokio_cmd(&resolve_winget_program())
 }
 
+/// Winget table columns are width-limited: long ids end with the U+2026
+/// ellipsis and are NOT real package ids — installing `--exact` with one
+/// fails with "No package found matching input criteria".
+fn is_truncated_field(value: &str) -> bool {
+    value.contains('\u{2026}')
+}
+
+/// Matches winget failures caused by missing admin rights so the exact
+/// command can be retried elevated (native UAC prompt).
+fn is_elevation_required_failure(code: Option<i32>, text: &str) -> bool {
+    let t = text.to_lowercase();
+    code == Some(0x8007_3d28u32 as i32)      // ERROR_INSTALL_OPTION_FAILED-ish "admin required"
+        || code == Some(0x8007_02e4u32 as i32) // ERROR_ELEVATION_REQUIRED (740)
+        || t.contains("0x80073d28")
+        || t.contains("0x800702e4")
+        || t.contains("administrator privileges are required")
+        || t.contains("requires elevation")
+        || t.contains("elevation required")
+}
+
+/// Re-runs a winget command elevated via PowerShell `Start-Process -Verb
+/// RunAs -Wait -PassThru` so Windows shows the native UAC Yes/No prompt.
+/// Deliberately no short timeout (the user may take their time at the
+/// prompt); returns the real winget exit code. UAC declined → 1223.
+async fn run_winget_elevated(args: &[String]) -> Result<i32, String> {
+    let winget_path = resolve_winget_program().replace('\'', "''");
+    let quoted: Vec<String> = args
+        .iter()
+        .map(|a| format!("'{}'", a.replace('\'', "''")))
+        .collect();
+    let script = format!(
+        "try {{ $p = Start-Process -FilePath '{winget}' -ArgumentList @({args}) -Verb RunAs -Wait -PassThru; exit ([int]$p.ExitCode) }} catch {{ exit 1223 }}",
+        winget = winget_path,
+        args = quoted.join(",")
+    );
+    let output = no_window_tokio_cmd("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .await
+        .map_err(|e| format!("Failed to launch elevated winget: {e}"))?;
+    Ok(output.status.code().unwrap_or(1))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WingetStatus {
@@ -110,6 +153,9 @@ struct WingetRow {
     version: String,
     available: String,
     source: String,
+    /// True when the id (or name) was ellipsis-truncated by winget's
+    /// width-limited table — such ids are not installable via --exact.
+    truncated: bool,
 }
 
 /// Searches the WinGet repository for packages matching `query`.
@@ -141,6 +187,9 @@ pub async fn search_winget(query: String) -> Result<Vec<WingetSearchResult>, Str
     Ok(rows
         .into_iter()
         .take(15)
+        // Width-truncated ids are not installable (`--exact` would fail with
+        // "No package found matching input criteria") — never return them.
+        .filter(|r| !r.truncated)
         .map(|r| WingetSearchResult {
             name: r.name,
             id: r.id,
@@ -201,15 +250,27 @@ pub async fn install_winget_package(
     winget_id: String,
     name: String,
     app_id: Option<String>,
+    // Real source of the search result ("winget" / "msstore") when known;
+    // omitted by the frontend for now, in which case no --source is forced.
+    source: Option<String>,
 ) -> Result<(), String> {
     let phase_key = app_id.unwrap_or_else(|| winget_id.clone());
-    let cancel_rx = state.register_install(&phase_key).await;
-    let cancel_check = cancel_rx.clone();
-    let result =
-        run_winget_install_or_upgrade(&app, &state, &phase_key, &name, &winget_id, false, cancel_rx)
-            .await;
+    let reg = state.register_install(&phase_key).await;
+    let cancel_check = reg.cancel_rx.clone();
+    let result = run_winget_install_or_upgrade(
+        &app,
+        &state,
+        &phase_key,
+        &name,
+        &winget_id,
+        false,
+        source.as_deref(),
+        reg.token,
+        reg.cancel_rx,
+    )
+    .await;
 
-    state.clear_install(&phase_key).await;
+    state.clear_install(&phase_key, reg.token).await;
 
     if let Err(ref err) = result {
         if !*cancel_check.borrow() {
@@ -265,11 +326,11 @@ pub async fn install_app(
     app_id: String,
 ) -> Result<(), String> {
     let catalog_app = find_app(&app_id)?;
-    let cancel_rx = state.register_install(&app_id).await;
-    let cancel_check = cancel_rx.clone();
+    let reg = state.register_install(&app_id).await;
+    let cancel_check = reg.cancel_rx.clone();
 
     let result = match catalog_app.install_method {
-        InstallMethod::PortableZip => install_portable(&app, catalog_app, cancel_rx).await,
+        InstallMethod::PortableZip => install_portable(&app, catalog_app, reg.cancel_rx).await,
         InstallMethod::Winget => {
             let winget_id = catalog_app
                 .winget_id
@@ -282,13 +343,15 @@ pub async fn install_app(
                 &catalog_app.name,
                 winget_id,
                 false,
-                cancel_rx,
+                None,
+                reg.token,
+                reg.cancel_rx,
             )
             .await
         }
     };
 
-    state.clear_install(&app_id).await;
+    state.clear_install(&app_id, reg.token).await;
 
     if let Err(ref err) = result {
         if !*cancel_check.borrow() {
@@ -307,12 +370,12 @@ pub async fn upgrade_app(
     winget_id: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
-    let cancel_rx = state.register_install(&app_id).await;
-    let cancel_check = cancel_rx.clone();
+    let reg = state.register_install(&app_id).await;
+    let cancel_check = reg.cancel_rx.clone();
 
     let result = if let Ok(catalog_app) = find_app(&app_id) {
         match catalog_app.install_method {
-            InstallMethod::PortableZip => install_portable(&app, catalog_app, cancel_rx).await,
+            InstallMethod::PortableZip => install_portable(&app, catalog_app, reg.cancel_rx).await,
             InstallMethod::Winget => {
                 let wid = catalog_app
                     .winget_id
@@ -325,7 +388,9 @@ pub async fn upgrade_app(
                     &catalog_app.name,
                     wid,
                     true,
-                    cancel_rx,
+                    None,
+                    reg.token,
+                    reg.cancel_rx,
                 )
                 .await
             }
@@ -333,11 +398,21 @@ pub async fn upgrade_app(
     } else {
         let wid = winget_id.unwrap_or_else(|| app_id.clone());
         let display_name = name.unwrap_or_else(|| wid.clone());
-        run_winget_install_or_upgrade(&app, &state, &app_id, &display_name, &wid, true, cancel_rx)
-            .await
+        run_winget_install_or_upgrade(
+            &app,
+            &state,
+            &app_id,
+            &display_name,
+            &wid,
+            true,
+            None,
+            reg.token,
+            reg.cancel_rx,
+        )
+        .await
     };
 
-    state.clear_install(&app_id).await;
+    state.clear_install(&app_id, reg.token).await;
 
     if let Err(ref err) = result {
         if !*cancel_check.borrow() {
@@ -895,12 +970,44 @@ pub async fn check_updates() -> Result<Vec<AppUpdateInfo>, String> {
     )
     .await?;
 
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let combined = format!("{} {}", stdout, stderr).to_lowercase();
+        // Explicit "nothing to upgrade" exits are a clean empty list, not an
+        // error — everything else must surface so the UI never mistakes a
+        // failed scan for "All apps are up to date".
+        const CLEAN_EMPTY_MARKERS: [&str; 4] = [
+            "no installed package found matching input criteria",
+            "no applicable update found",
+            "no available upgrade found",
+            "0x8a150014",
+        ];
+        if CLEAN_EMPTY_MARKERS.iter().any(|m| combined.contains(m)) {
+            return Ok(Vec::new());
+        }
+        return Err(if stderr.is_empty() {
+            format!(
+                "winget upgrade failed with status {}: {}",
+                output.status,
+                if stdout.is_empty() { "no output" } else { &stdout }
+            )
+        } else {
+            format!("winget upgrade failed with status {}: {}", output.status, stderr)
+        });
+    }
+
     let stdout = String::from_utf8_lossy(&output.stdout);
     let rows = parse_winget_table(&stdout);
 
     let mut updates = Vec::new();
     for row in rows {
         if row.available.is_empty() || row.id.to_uppercase().starts_with("ARP\\") {
+            continue;
+        }
+        // A '…'-truncated id is not a real package id: skip it rather than
+        // producing an upgrade entry that can never be actioned.
+        if is_truncated_field(&row.id) {
             continue;
         }
         let matched_catalog = all_apps().iter().find(|app| {
@@ -958,23 +1065,49 @@ pub async fn uninstall_app(
 }
 
 async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> Result<(), String> {
-    let output = timed_output(
-        winget_tokio_cmd().args([
-            "uninstall",
-            "--id",
-            winget_id,
-            "--exact",
-            "--silent",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ]),
-        120,
-        "winget uninstall",
-    )
-    .await?;
+    if is_truncated_field(winget_id) {
+        return Err(
+            "Package id was truncated by the winget table and cannot be uninstalled by id."
+                .to_string(),
+        );
+    }
+
+    let uninstall_args: Vec<String> = vec![
+        "uninstall".into(),
+        "--id".into(),
+        winget_id.into(),
+        "--exact".into(),
+        "--silent".into(),
+        "--accept-source-agreements".into(),
+        "--disable-interactivity".into(),
+    ];
+
+    let mut uninstall_cmd = winget_tokio_cmd();
+    uninstall_cmd.args(&uninstall_args);
+    let output = timed_output(&mut uninstall_cmd, 120, "winget uninstall").await?;
 
     if output.status.success() {
         return Ok(());
+    }
+
+    // Admin-required failure: retry the exact command elevated so the native
+    // UAC prompt appears instead of failing outright.
+    {
+        let combined = format!(
+            "{} {}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        if is_elevation_required_failure(output.status.code(), &combined) {
+            return match run_winget_elevated(&uninstall_args).await {
+                Ok(0) => Ok(()),
+                Ok(1223) => Err("Administrator permission was declined".to_string()),
+                Ok(code) => Err(format!(
+                    "winget uninstall failed even when elevated (exit code {code})"
+                )),
+                Err(e) => Err(e),
+            };
+        }
     }
 
     if let Some(name) = fallback_name {
@@ -1029,10 +1162,20 @@ async fn run_winget_install_or_upgrade(
     app_name: &str,
     winget_id: &str,
     is_upgrade: bool,
+    source: Option<&str>,
+    token: u64,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
     let subcmd = if is_upgrade { "upgrade" } else { "install" };
     let action_label = if is_upgrade { "Upgrading" } else { "Installing" };
+
+    // An ellipsis means the id was truncated by winget's width-limited table
+    // and is not a real package id — `--exact` could never match it.
+    if is_truncated_field(winget_id) {
+        return Err(format!(
+            "Package id '{winget_id}' was truncated by the winget table and cannot be installed. Please search again with a more specific query."
+        ));
+    }
 
     emit_progress(
         app,
@@ -1060,6 +1203,14 @@ async fn run_winget_install_or_upgrade(
         "--accept-package-agreements",
         "--accept-source-agreements",
     ];
+    // Pass the item's real source when the caller knows it; otherwise omit
+    // --source entirely so winget resolves the id across all sources.
+    if let Some(src) = source {
+        if src == "winget" || src == "msstore" {
+            install_args.push("--source");
+            install_args.push(src);
+        }
+    }
     if !is_msstore_id {
         install_args.push("--disable-interactivity");
     }
@@ -1072,7 +1223,7 @@ async fn run_winget_install_or_upgrade(
         .map_err(|e| format!("Failed to spawn winget {subcmd}: {e}"))?;
 
     if let Some(pid) = child.id() {
-        state.set_pid(app_id, pid).await;
+        state.set_pid(app_id, token, pid).await;
     }
 
     let mut stdout = child.stdout.take();
@@ -1170,6 +1321,31 @@ async fn run_winget_install_or_upgrade(
             || combined_lower.contains("canceled")
             || combined_lower.contains("access is denied")
             || combined_lower.contains("elevation");
+
+        // Admin-required failure: retry the exact same winget command
+        // elevated so Windows shows the native UAC prompt. Regular installs
+        // that succeed silently never reach this path (no UAC spam).
+        if is_elevation_required_failure(status.code(), &combined_lower) {
+            emit_progress(
+                app,
+                app_id,
+                "downloading",
+                5,
+                "Administrator permission needed — approve the UAC prompt to continue...",
+            );
+            let elevated_args: Vec<String> = install_args.iter().map(|s| s.to_string()).collect();
+            return match run_winget_elevated(&elevated_args).await {
+                Ok(0) => {
+                    emit_progress(app, app_id, "done", 100, format!("{app_name} ready"));
+                    Ok(())
+                }
+                Ok(1223) => Err("Administrator permission was declined".to_string()),
+                Ok(code) => Err(format!(
+                    "winget {subcmd} failed even when elevated (exit code {code})"
+                )),
+                Err(e) => Err(e),
+            };
+        }
 
         if is_uac_or_denied {
             return Err("Installation cancelled — administrator permission (UAC) was declined.".to_string());
@@ -1553,12 +1729,16 @@ fn parse_winget_table(output: &str) -> Vec<WingetRow> {
             .unwrap_or_default();
 
         if !name.is_empty() && !id.is_empty() {
+            // Mark width-truncated rows: the ellipsis means the real value is
+            // longer than the column, so the sliced id is not installable.
+            let truncated = is_truncated_field(&id) || is_truncated_field(&name);
             rows.push(WingetRow {
                 name,
                 id,
                 version,
                 available,
                 source,
+                truncated,
             });
         }
     }

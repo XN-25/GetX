@@ -160,32 +160,29 @@ pub async fn install_portable(
     // Stage 2: SHA-256 verification (80-90%)
     emit_progress(app, app_id, "verifying", 82, "Verifying package checksum...");
     let expected_sha = catalog_app.sha256.trim().to_string();
-    if is_valid_sha256_hex(&expected_sha) {
-        let zip_for_hash = zip_path.clone();
-        let actual_sha = tokio::task::spawn_blocking(move || compute_sha256(&zip_for_hash))
-            .await
-            .map_err(|e| format!("SHA-256 task failed: {e}"))??;
-
-        if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
-            let _ = tokio::fs::remove_file(&zip_path).await;
-            return Err(format!(
-                "SHA-256 mismatch for {}: expected {}, got {}",
-                catalog_app.name, expected_sha, actual_sha
-            ));
-        }
-        emit_progress(app, app_id, "verifying", 90, "Checksum verified");
-    } else {
-        eprintln!(
-            "[GetX] Warning: skipping strict SHA-256 check for '{app_id}' (placeholder hash in catalog.json)"
-        );
-        emit_progress(
-            app,
-            app_id,
-            "verifying",
-            90,
-            "Checksum skipped (placeholder hash)",
-        );
+    // Hard requirement: a portable install without a valid published checksum
+    // is refused — never silently installed unverified.
+    if !is_valid_sha256_hex(&expected_sha) {
+        let _ = tokio::fs::remove_file(&zip_path).await;
+        return Err(format!(
+            "No valid SHA-256 checksum is published for {} — download refused for safety.",
+            catalog_app.name
+        ));
     }
+
+    let zip_for_hash = zip_path.clone();
+    let actual_sha = tokio::task::spawn_blocking(move || compute_sha256(&zip_for_hash))
+        .await
+        .map_err(|e| format!("SHA-256 task failed: {e}"))??;
+
+    if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
+        let _ = tokio::fs::remove_file(&zip_path).await;
+        return Err(format!(
+            "SHA-256 mismatch for {}: expected {}, got {}",
+            catalog_app.name, expected_sha, actual_sha
+        ));
+    }
+    emit_progress(app, app_id, "verifying", 90, "Checksum verified");
 
     // Stage 3: Extract ZIP (90-98%)
     emit_progress(

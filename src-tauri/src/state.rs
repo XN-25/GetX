@@ -2,6 +2,7 @@ use crate::commands::ai::AiConfig;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{watch, Mutex};
 
@@ -18,9 +19,22 @@ pub struct InstallProgressPayload {
 }
 
 pub struct ActiveInstall {
+    /// Unique per registration: set_pid/clear_install only touch the entry
+    /// whose token matches, so a fresh operation for the same app id can
+    /// never be cancelled or cleared by a stale older one's bookkeeping.
+    pub token: u64,
     pub cancel_tx: watch::Sender<bool>,
     pub pid: Option<u32>,
 }
+
+/// One `register_install` result: the cancel channel plus the token the
+/// operation must quote in `set_pid` / `clear_install`.
+pub struct InstallRegistration {
+    pub token: u64,
+    pub cancel_rx: watch::Receiver<bool>,
+}
+
+static INSTALL_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 pub struct AppState {
     pub active_installs: Mutex<HashMap<String, ActiveInstall>>,
@@ -37,29 +51,38 @@ impl Default for AppState {
 }
 
 impl AppState {
-    pub async fn register_install(&self, app_id: &str) -> watch::Receiver<bool> {
+    pub async fn register_install(&self, app_id: &str) -> InstallRegistration {
         let (tx, rx) = watch::channel(false);
+        let token = INSTALL_TOKEN.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.active_installs.lock().await;
         guard.insert(
             app_id.to_string(),
             ActiveInstall {
+                token,
                 cancel_tx: tx,
                 pid: None,
             },
         );
-        rx
-    }
-
-    pub async fn set_pid(&self, app_id: &str, pid: u32) {
-        let mut guard = self.active_installs.lock().await;
-        if let Some(entry) = guard.get_mut(app_id) {
-            entry.pid = Some(pid);
+        InstallRegistration {
+            token,
+            cancel_rx: rx,
         }
     }
 
-    pub async fn clear_install(&self, app_id: &str) {
+    pub async fn set_pid(&self, app_id: &str, token: u64, pid: u32) {
         let mut guard = self.active_installs.lock().await;
-        guard.remove(app_id);
+        if let Some(entry) = guard.get_mut(app_id) {
+            if entry.token == token {
+                entry.pid = Some(pid);
+            }
+        }
+    }
+
+    pub async fn clear_install(&self, app_id: &str, token: u64) {
+        let mut guard = self.active_installs.lock().await;
+        if guard.get(app_id).map(|e| e.token) == Some(token) {
+            guard.remove(app_id);
+        }
     }
 }
 

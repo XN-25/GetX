@@ -52,6 +52,12 @@ pub async fn open_app(
         return spawn_detached(&menu_item);
     }
 
+    // 3.5. Store "app execution aliases": plain stub .exe files in
+    //      %LOCALAPPDATA%\Microsoft\WindowsApps that launch packaged apps.
+    if let Some(alias) = find_windowsapps_alias(&resolved_launch_exe) {
+        return spawn_detached(&alias);
+    }
+
     // 4. Packaged apps (MS Store / MSIX): they have no plain .exe on disk —
     //    launch through the shell Apps Folder using the app's AUMID.
     if let Some(aumid) = find_packaged_app_aumid(&resolved_name).await {
@@ -66,6 +72,24 @@ pub async fn open_app(
         "Could not locate executable '{}' for {}",
         resolved_launch_exe, resolved_name
     ))
+}
+
+/// Store app execution aliases live as stub executables in
+/// `%LOCALAPPDATA%\Microsoft\WindowsApps` and launch the packaged app when run.
+fn find_windowsapps_alias(exe_name: &str) -> Option<PathBuf> {
+    if !exe_name.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let alias = PathBuf::from(local)
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join(exe_name);
+    if alias.is_file() {
+        Some(alias)
+    } else {
+        None
+    }
 }
 
 /// Looks up the Apps-Folder AUMID of a packaged (MS Store / UWP) app by name
