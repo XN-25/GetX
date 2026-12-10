@@ -1,6 +1,6 @@
 [package]
 name = "apphub"
-version = "0.2.1"
+version = "0.2.2"
 description = "GetX - Modern Windows App Store"
 authors = ["GetX"]
 edition = "2021"
