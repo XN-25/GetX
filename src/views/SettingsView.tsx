@@ -525,7 +525,7 @@ export default function SettingsView() {
       </div>
 
       {/* Onboarding */}
-      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
+      <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08] mb-5">
         <h2 className="text-sm font-semibold text-ink mb-1">Getting started</h2>
         <p className="text-xs text-muted mb-3">
           Replay the walkthrough of GetX basics.
