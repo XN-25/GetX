@@ -75,7 +75,10 @@ export function useAutoUpdateScanner() {
     // Every app open scans once, whatever the schedule: the interval gate
     // below only applies to re-checks while the app keeps running. Analysis
     // of the results (notifications, auto-updates) stays mode-gated.
-    if (reason === 'tick' && prefs.schedule !== 'onLaunch') {
+    if (reason === 'tick') {
+      // 'onLaunch' is reserved strictly for the launch scan — the 10-minute
+      // tick never re-runs it, whatever the elapsed time.
+      if (prefs.schedule === 'onLaunch') return;
       const threshold =
         prefs.schedule === 'daily'
           ? ONE_DAY_MS

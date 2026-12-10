@@ -8,6 +8,7 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Info,
   Layers,
   Minus,
   Package,
@@ -92,6 +93,19 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
   const updatePrefs = useInstallStore(s => s.updatePrefs);
   const setAppUpdateMode = useInstallStore(s => s.setAppUpdateMode);
   const isInstalled = useInstallStore(s => Boolean(s.installedApps[app.id]));
+  // The local safety audit's real file-level signature check for this app,
+  // when one exists. Catalog metadata below must never be presented as this.
+  const auditEntry = useInstallStore(s => {
+    const audit = s.safetyAudit;
+    if (!audit) return null;
+    return (
+      audit.apps.find(a => a.appId === app.id) ??
+      audit.apps.find(
+        a => app.wingetId && a.wingetId && a.wingetId.toLowerCase() === app.wingetId.toLowerCase()
+      ) ??
+      null
+    );
+  });
 
   const [wingetDetails, setWingetDetails] = useState<WingetPackageDetails | null>(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
@@ -271,7 +285,15 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
           label={isGeneratedOrWinget ? 'Source' : 'Total Installs'}
           value={isGeneratedOrWinget ? sourceLabel : app.downloadLabel || '—'}
         />
-        <MetaItem label="Safety Status" value={app.safetyStatus} accent />
+        <MetaItem
+          label={isInstalled ? 'Signature (local scan)' : 'Safety Status'}
+          value={
+            isInstalled
+              ? auditEntry?.signatureStatus ?? 'Unknown'
+              : `${app.safetyStatus} (catalog)`
+          }
+          accent
+        />
         <MetaItem label="Version" value={app.version || 'Latest'} />
         <MetaItem label="Architecture" value={app.arch || '—'} />
         <MetaItem label="Package Size" value={app.size || '—'} />
@@ -509,45 +531,75 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
         </div>
       )}
 
-      {/* Security Verification Card — curated data only. Generated and
+      {/* Security information card — curated data only. Generated and
           custom-catalog apps have no signature/scan data, so the unverified
-          claims below must not be shown for them. */}
+          claims below must not be shown for them. Catalog metadata is clearly
+          labeled as such; only the local safety audit verifies files on disk. */}
       {(!app.source || app.source === 'curated') && (
       <div
         className="mx-8 mt-4 rounded-[20px] p-5"
         style={{ background: 'var(--card-raised)' }}
       >
         <h2 className="text-sm font-semibold text-ink mb-4 flex items-center gap-2">
-          <ShieldCheck size={16} className="text-success" strokeWidth={2} />
-          Security Verification
+          <ShieldCheck size={16} className="text-ink/60" strokeWidth={2} />
+          Security information
         </h2>
         <div className="flex flex-col gap-3">
           <div className="flex items-start gap-3">
-            <Check size={15} className="text-success mt-0.5 flex-shrink-0" strokeWidth={2.2} />
+            <Info size={15} className="text-ink/40 mt-0.5 flex-shrink-0" strokeWidth={2} />
             <div>
-              <span className="text-sm text-ink/80 font-medium">Publisher Signature</span>
-              <p className="text-xs text-muted mt-0.5">Verified — signed by {publisherDisplay}</p>
+              <span className="text-sm text-ink/80 font-medium">Publisher (catalog metadata)</span>
+              <p className="text-xs text-muted mt-0.5">
+                Listed publisher: {publisherDisplay}. Catalog/publisher information — not a check
+                of any file on this PC.
+              </p>
             </div>
           </div>
           <div className="flex items-start gap-3">
-            <Check size={15} className="text-success mt-0.5 flex-shrink-0" strokeWidth={2.2} />
+            <Info size={15} className="text-ink/40 mt-0.5 flex-shrink-0" strokeWidth={2} />
             <div>
-              <span className="text-sm text-ink/80 font-medium">Multi-Engine Malware Scan</span>
-              <p className="text-xs text-muted mt-0.5">{app.safetySummary}</p>
+              <span className="text-sm text-ink/80 font-medium">Catalog scan note</span>
+              <p className="text-xs text-muted mt-0.5">
+                {app.safetySummary} — catalog/publisher metadata, not a malware scan of your
+                installed copy.
+              </p>
             </div>
           </div>
-          <div className="flex items-start gap-3">
-            <Check size={15} className="text-success mt-0.5 flex-shrink-0" strokeWidth={2.2} />
-            <div>
-              <span className="text-sm text-ink/80 font-medium">SHA256 Checksum</span>
-              <div className="flex items-center gap-1 mt-0.5">
-                <code className="text-[11px] text-muted font-mono">
-                  {app.sha256.length > 28 ? `${app.sha256.slice(0, 24)}…` : app.sha256}
-                </code>
-                <CopyButton text={app.sha256} />
+          {isInstalled && (
+            <div className="flex items-start gap-3">
+              {auditEntry?.signatureStatus === 'Valid' ? (
+                <Check size={15} className="text-success mt-0.5 flex-shrink-0" strokeWidth={2.2} />
+              ) : (
+                <Info size={15} className="text-ink/40 mt-0.5 flex-shrink-0" strokeWidth={2} />
+              )}
+              <div>
+                <span className="text-sm text-ink/80 font-medium">
+                  Installed file signature (local scan)
+                </span>
+                <p className="text-xs text-muted mt-0.5">
+                  {auditEntry?.signatureStatus === 'Valid'
+                    ? `Signed — verified on this PC by the local safety scan${auditEntry.signer ? ` (${auditEntry.signer})` : ''}.`
+                    : auditEntry?.signatureStatus === 'NotSigned'
+                      ? 'Not signed — found by the local safety scan on this PC.'
+                      : 'Unknown — no file-level signature check is available for this app.'}
+                </p>
               </div>
             </div>
-          </div>
+          )}
+          {isValidSha256Hex(app.sha256) && (
+            <div className="flex items-start gap-3">
+              <Info size={15} className="text-ink/40 mt-0.5 flex-shrink-0" strokeWidth={2} />
+              <div>
+                <span className="text-sm text-ink/80 font-medium">Published SHA-256 (catalog)</span>
+                <div className="flex items-center gap-1 mt-0.5">
+                  <code className="text-[11px] text-muted font-mono">
+                    {app.sha256.slice(0, 24)}…
+                  </code>
+                  <CopyButton text={app.sha256} />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
       )}
@@ -588,8 +640,9 @@ export default function AppDetailView({ app, onBack }: AppDetailViewProps) {
             </div>
           )}
           <p className="text-ink/45">
-            This confirms the file matches what the publisher registered. It is
-            not a malware scan.
+            These are catalog/publisher details about the package — not a
+            verification of any file installed on this PC. Installed apps are
+            file-checked by GetX's local safety scan instead.
           </p>
         </div>
       </div>

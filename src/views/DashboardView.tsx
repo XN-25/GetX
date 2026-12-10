@@ -70,6 +70,8 @@ export default function DashboardView() {
   const setPcCloneOpen = useInstallStore(s => s.setPcCloneOpen);
   const setAiSettingsOpen = useInstallStore(s => s.setAiSettingsOpen);
   const checkUpdates = useInstallStore(s => s.checkUpdates);
+  const checkingUpdates = useInstallStore(s => s.checkingUpdates);
+  const updatesError = useInstallStore(s => s.updatesError);
 
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
   const [signedOpen, setSignedOpen] = useState(false);
@@ -248,13 +250,28 @@ export default function DashboardView() {
         <div className="rounded-2xl p-4 bg-surface border border-overlay/[0.08]">
           <div className="flex items-center justify-between text-xs text-muted mb-2">
             <span>Pending Updates</span>
-            <RefreshCw size={14} className={updateCount > 0 ? 'text-accent' : 'text-ink/35'} />
+            <RefreshCw
+              size={14}
+              className={
+                checkingUpdates
+                  ? 'text-accent animate-spin-cw'
+                  : updateCount > 0
+                    ? 'text-accent'
+                    : 'text-ink/35'
+              }
+            />
           </div>
           <div className={`text-2xl font-bold font-mono ${updateCount > 0 ? 'text-accent' : 'text-ink'}`}>
             {updateCount}
           </div>
           <p className="text-[11px] text-ink/40 mt-1">
-            {updateCount > 0 ? 'Updates ready in Updates tab' : 'All packages current'}
+            {updateCount > 0
+              ? 'Updates ready in Updates tab'
+              : checkingUpdates
+                ? 'Checking for updates…'
+                : updatesError
+                  ? 'Update check failed — list may be stale'
+                  : 'All packages current'}
           </p>
         </div>
 
