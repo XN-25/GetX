@@ -392,31 +392,5 @@
     "installMethod": "winget",
     "wingetId": "KeePassXCTeam.KeePassXC",
     "launchExe": "KeePassXC.exe"
-  },
-  {
-    "id": "metrolist",
-    "name": "Metrolist",
-    "publisher": "MetrolistGroup",
-    "category": "Media & Video",
-    "tagline": "Open-source Material Design YouTube Music client",
-    "homepage": "https://github.com/mostafaalagamy/Metrolist",
-    "description": "Metrolist is a clean, open-source YouTube Music desktop client featuring Material-inspired playlists, synced lyrics, offline caching, and ad-free playback. Built for distraction-free music listening without a heavy browser tab.",
-    "version": "1.0.0",
-    "storeVersion": null,
-    "storeVersionsBehind": 0,
-    "storeNote": "Not available on Microsoft Store — direct GitHub / WinGet release",
-    "downloadCount": 210000,
-    "downloadLabel": "210K installs",
-    "sha256": "p8s3r7q6t0o4529u1r7p6s3q8t5o1r7p6t9o3r8q1p4s7t0o3r6s9p2q5s8q1q4",
-    "safetyStatus": "Verified Safe",
-    "safetySummary": "Open-source GPL. Community audited. 0/68 engines flagged.",
-    "arch": "x64 / ARM64",
-    "accentColor": "#FF0033",
-    "iconInitial": "ML",
-    "size": "44 MB",
-    "simpleIconSlug": null,
-    "installMethod": "winget",
-    "wingetId": "MetrolistGroup.Metrolist",
-    "launchExe": "Metrolist.exe"
   }
 ]

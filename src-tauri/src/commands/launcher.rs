@@ -52,10 +52,53 @@ pub async fn open_app(
         return spawn_detached(&menu_item);
     }
 
+    // 4. Packaged apps (MS Store / MSIX): they have no plain .exe on disk —
+    //    launch through the shell Apps Folder using the app's AUMID.
+    if let Some(aumid) = find_packaged_app_aumid(&resolved_name).await {
+        no_window_std_cmd("explorer")
+            .arg(format!("shell:appsFolder\\{aumid}"))
+            .spawn()
+            .map_err(|e| format!("Failed to launch packaged app '{aumid}': {e}"))?;
+        return Ok(());
+    }
+
     Err(format!(
         "Could not locate executable '{}' for {}",
         resolved_launch_exe, resolved_name
     ))
+}
+
+/// Looks up the Apps-Folder AUMID of a packaged (MS Store / UWP) app by name
+/// via `Get-StartApps`, so it can be launched with `shell:appsFolder\<AUMID>`
+/// even though it has no on-disk executable.
+async fn find_packaged_app_aumid(name: &str) -> Option<String> {
+    let escaped = name.replace('\'', "''");
+    let script = format!(
+        "$n='{escaped}'; $apps = Get-StartApps; \
+         $m = $apps | Where-Object {{ $_.AppID -like '*!*' -and $_.Name -ieq $n }} | Select-Object -First 1; \
+         if (-not $m) {{ $m = $apps | Where-Object {{ $_.AppID -like '*!*' -and $_.Name -like ('*' + $n + '*') }} | Select-Object -First 1; }} \
+         if ($m) {{ $m.AppID }}"
+    );
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        no_window_tokio_cmd("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let aumid = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    // AUMIDs look like `Publisher.App_.publisherhash!App`; GUID/lnk entries
+    // are not launchable this way.
+    if aumid.contains('!') && !aumid.starts_with('{') {
+        Some(aumid)
+    } else {
+        None
+    }
 }
 
 /// Extracts and caches the native Windows `.exe` icon for an installed app as a PNG data URI.

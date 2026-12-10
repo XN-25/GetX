@@ -1042,17 +1042,30 @@ async fn run_winget_install_or_upgrade(
         format!("{action_label} {app_name}..."),
     );
 
+    // Microsoft Store IDs are 12-char alphanumeric codes (e.g. `9NT1R1C2HH7J`);
+    // winget package ids always contain a dot. Store installs may need UAC
+    // elevation, which `--disable-interactivity` forbids — winget then fails
+    // with 0x80073d28 ("administrator privileges are required") without ever
+    // showing the prompt. Keep interactivity on for those so the elevation
+    // popup can appear; plain winget installs stay fully non-interactive.
+    let is_msstore_id = winget_id.len() == 12
+        && !winget_id.contains('.')
+        && winget_id.chars().all(|c| c.is_ascii_alphanumeric());
+    let mut install_args: Vec<&str> = vec![
+        subcmd,
+        "--id",
+        winget_id,
+        "--exact",
+        "--silent",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+    ];
+    if !is_msstore_id {
+        install_args.push("--disable-interactivity");
+    }
+
     let mut child = winget_tokio_cmd()
-        .args([
-            subcmd,
-            "--id",
-            winget_id,
-            "--exact",
-            "--silent",
-            "--accept-package-agreements",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ])
+        .args(&install_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
