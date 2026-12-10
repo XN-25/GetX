@@ -1,5 +1,6 @@
-import { Activity, Compass, KeyRound, Layers, LayoutGrid, RefreshCw, Settings } from 'lucide-react';
+import { Activity, Compass, Download, KeyRound, Layers, LayoutGrid, RefreshCw, Settings } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
+import { useSelfUpdateStore } from '../store/selfUpdateStore';
 
 type NavItem = {
   id: string;
@@ -52,6 +53,11 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
   const dashboardAlertCount = updateCount + unsignedCount;
   const resetDiscover = useInstallStore(s => s.resetDiscover);
   const setAiSettingsOpen = useInstallStore(s => s.setAiSettingsOpen);
+  // Stage 4: surface a pending GetX self-update right in the sidebar.
+  const selfUpdateStatus = useSelfUpdateStore(s => s.status);
+  const selfUpdateVersion = useSelfUpdateStore(s => s.version);
+  const selfUpdateActive =
+    selfUpdateStatus === 'available' || selfUpdateStatus === 'ready';
   const aiConfigError = useInstallStore(s => s.aiConfigError);
   const aiConfigured = useInstallStore(
     s => Boolean(s.aiConfig && (s.aiConfig.provider === 'ollama' || s.aiConfig.apiKey.trim()))
@@ -119,8 +125,22 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
         })}
       </nav>
 
-      {/* Bottom AI Key + version badge */}
+      {/* Bottom: GetX self-update banner + AI Key + version badge */}
       <div className="px-3 mt-auto flex flex-col gap-2.5">
+        {selfUpdateActive && (
+          <button
+            onClick={() => onNavigate('updates')}
+            title="Open the Updates tab to install the GetX update"
+            className="flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold bg-accent/15 text-accent border border-accent/30 hover:bg-accent/25 text-left transition-all"
+          >
+            <Download size={13} className="flex-shrink-0" />
+            <span className="min-w-0 truncate">
+              {selfUpdateStatus === 'ready'
+                ? `Restart to install GetX ${selfUpdateVersion ?? ''}`
+                : `GetX ${selfUpdateVersion ?? ''} available`}
+            </span>
+          </button>
+        )}
         <button
           onClick={() => setAiSettingsOpen(true)}
           title={aiConfigError ?? undefined}

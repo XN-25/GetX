@@ -555,7 +555,10 @@ function SelfUpdateCard() {
   const version = useSelfUpdateStore(s => s.version);
   const error = useSelfUpdateStore(s => s.error);
   const checking = useSelfUpdateStore(s => s.checking);
+  const progress = useSelfUpdateStore(s => s.progress);
   const check = useSelfUpdateStore(s => s.check);
+  const downloadAndInstall = useSelfUpdateStore(s => s.downloadAndInstall);
+  const restartNow = useSelfUpdateStore(s => s.restartNow);
   const pushToast = useInstallStore(s => s.pushToast);
 
   async function handleCheck() {
@@ -590,18 +593,43 @@ function SelfUpdateCard() {
     <div className="rounded-2xl p-5 bg-surface border border-overlay/[0.08]">
       <h2 className="text-sm font-semibold text-ink mb-1">GetX updates</h2>
       <p className="text-xs text-muted mb-3">{statusLabel}</p>
-      <button
-        type="button"
-        onClick={() => void handleCheck()}
-        disabled={checking || status === 'downloading' || status === 'ready'}
-        className="h-8 px-4 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/[0.8] border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors disabled:opacity-50"
-      >
-        {checking
-          ? 'Checking…'
-          : status === 'ready'
-            ? 'Restart ready in Updates'
-            : 'Check for GetX updates'}
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => void handleCheck()}
+          disabled={checking || status === 'downloading' || status === 'ready'}
+          className="h-8 px-4 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/[0.8] border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors disabled:opacity-50"
+        >
+          {checking
+            ? 'Checking…'
+            : status === 'ready'
+              ? 'Restart ready in Updates'
+              : 'Check for GetX updates'}
+        </button>
+        {status === 'available' && (
+          <button
+            type="button"
+            onClick={() => void downloadAndInstall()}
+            className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+          >
+            Download and install
+          </button>
+        )}
+        {status === 'ready' && (
+          <button
+            type="button"
+            onClick={() => void restartNow()}
+            className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+          >
+            Restart now
+          </button>
+        )}
+        {status === 'downloading' && (
+          <span className="text-xs font-mono text-ink/50">
+            {progress !== null ? `${progress}%` : 'Preparing…'}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

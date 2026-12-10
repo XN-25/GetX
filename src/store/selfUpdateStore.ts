@@ -2,7 +2,20 @@ import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { create } from 'zustand';
+
+/** Sends an OS notification when the window may be hidden (or as a heads-up
+ *  alongside the banner); failures are silently ignored — it is a nicety. */
+async function notifySelfUpdate(title: string, body: string): Promise<void> {
+  try {
+    let granted = await isPermissionGranted();
+    if (!granted) granted = (await requestPermission()) === 'granted';
+    if (granted) sendNotification({ title, body });
+  } catch {
+    // Notifications are best-effort.
+  }
+}
 
 /**
  * Stage 4: GetX self-update via GitHub Releases.
@@ -76,11 +89,19 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
           _update: update,
         });
         // Window hidden (tray/background): install and restart without
-        // asking. Window open: the existing banner + confirm flow applies.
+        // asking. Window open: banner + sidebar badge + an OS heads-up;
+        // install stays click-gated.
         const visible = await getCurrentWindow()
           .isVisible()
           .catch(() => true);
-        if (!visible) void get().autoInstallAndRelaunch();
+        if (!visible) {
+          void get().autoInstallAndRelaunch();
+        } else {
+          void notifySelfUpdate(
+            `GetX ${update.version} is available`,
+            'Open Updates to download and install.'
+          );
+        }
       } else if (!silent) {
         set({ status: 'upToDate', version: null, notes: null, _update: null });
       } else {
@@ -133,6 +154,14 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
     } catch (err) {
       const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
       set({ status: 'error', error: msg, progress: null });
+      // If the window is hidden the in-app error banner won't be seen —
+      // surface the failure as an OS notification instead.
+      const visible = await getCurrentWindow()
+        .isVisible()
+        .catch(() => true);
+      if (!visible) {
+        void notifySelfUpdate('GetX update failed', msg);
+      }
     }
   },
 
@@ -166,6 +195,10 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
     }
     await get().downloadAndInstall();
     if (get().status === 'ready') {
+      void notifySelfUpdate(
+        `GetX ${get().version ?? ''} installed`,
+        'Restarting to finish the update.'
+      );
       await get().restartNow();
     } else {
       // Install failed (offline mid-download, bad manifest, …): unarm so a
