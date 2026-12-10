@@ -47,6 +47,10 @@ pub fn run() {
         .skip(1)
         .any(|arg| arg == "--minimized" || arg == "--autostart");
 
+    // A background self-update relaunch leaves a marker so the fresh process
+    // also comes back in the tray instead of popping the window open.
+    let silent_relaunch = audit::consume_silent_relaunch_flag();
+
     let mut builder = tauri::Builder::default();
 
     #[cfg(desktop)]
@@ -128,7 +132,7 @@ pub fn run() {
             // Normal launches show it here; autostart launches stay in the
             // tray only. Background scans/updates keep running either way
             // because the webview stays alive while the window is hidden.
-            if !autostart_launch {
+            if !autostart_launch && !silent_relaunch {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.show();
                     let _ = win.set_focus();
@@ -182,6 +186,7 @@ pub fn run() {
             audit::run_safety_audit,
             audit::get_update_prefs,
             audit::save_update_prefs,
+            audit::set_silent_relaunch,
             ai::get_ai_config,
             ai::save_ai_config,
             ai::check_ai_config_health,

@@ -208,6 +208,8 @@ export interface UpdatePrefs {
   schedule: UpdateSchedule;
   defaultMode: UpdateMode;
   lastAutoScanAt: number | null;
+  /** Timestamp (ms) of the last "updates available" notification (throttle). */
+  lastNotifyAt: number | null;
   perApp: Record<string, UpdateMode>;
   /** appId -> version already covered by a notification (no repeats). */
   notifiedUpdates: Record<string, string>;

@@ -12,6 +12,58 @@ use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use winreg::RegKey;
 use tokio::sync::watch;
 
+/// Resolves the winget executable path. A bare `"winget"` lookup depends on
+/// the user PATH, which is missing when the app is relaunched by the
+/// self-updater from the NSIS bootstrapper's stripped environment — winget.exe
+/// lives under the user's `%LOCALAPPDATA%\Microsoft\WindowsApps` alias. Fall
+/// back to the known install locations so detection keeps working there.
+fn resolve_winget_program() -> String {
+    // 1. Search PATH ourselves (same result as a bare lookup, but resolved).
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("winget.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    // 2. Per-user App Execution alias.
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(local)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("winget.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    // 3. Machine-wide WindowsApps package folder.
+    for base in ["PROGRAMFILES", "ProgramW6432"] {
+        if let Some(pf) = std::env::var_os(base) {
+            let windows_apps = std::path::PathBuf::from(pf).join("WindowsApps");
+            let Ok(entries) = std::fs::read_dir(&windows_apps) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.to_string_lossy().starts_with("Microsoft.DesktopAppInstaller_") {
+                    let candidate = entry.path().join("winget.exe");
+                    if candidate.is_file() {
+                        return candidate.to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+    }
+    // Nothing found: keep the bare name so the regular error path reports it.
+    "winget".to_string()
+}
+
+/// `no_window_tokio_cmd` for winget, with the PATH-fallback resolution above.
+fn winget_tokio_cmd() -> tokio::process::Command {
+    no_window_tokio_cmd(&resolve_winget_program())
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WingetStatus {
@@ -69,7 +121,7 @@ pub async fn search_winget(query: String) -> Result<Vec<WingetSearchResult>, Str
     }
 
     let output = timed_output(
-        no_window_tokio_cmd("winget").args([
+        winget_tokio_cmd().args([
             "search",
             "--query",
             trimmed,
@@ -107,7 +159,7 @@ pub async fn get_winget_details(winget_id: String) -> Result<WingetPackageDetail
     }
 
     let output = timed_output(
-        no_window_tokio_cmd("winget").args([
+        winget_tokio_cmd().args([
             "show",
             "--id",
             trimmed,
@@ -171,7 +223,7 @@ pub async fn install_winget_package(
 #[tauri::command]
 pub async fn check_winget_status() -> WingetStatus {
     match timed_output(
-        no_window_tokio_cmd("winget").arg("--version"),
+        winget_tokio_cmd().arg("--version"),
         30,
         "winget --version",
     )
@@ -622,7 +674,7 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
     let (winget_out, reg_res, appx_res) = tokio::join!(
         async {
             timed_output(
-                no_window_tokio_cmd("winget").args([
+                winget_tokio_cmd().args([
                     "list",
                     "--accept-source-agreements",
                     "--disable-interactivity",
@@ -831,7 +883,7 @@ pub async fn scan_installed_apps() -> Result<InstalledScanResult, String> {
 #[tauri::command]
 pub async fn check_updates() -> Result<Vec<AppUpdateInfo>, String> {
     let output = timed_output(
-        no_window_tokio_cmd("winget").args([
+        winget_tokio_cmd().args([
             "upgrade",
             "--source",
             "winget",
@@ -907,7 +959,7 @@ pub async fn uninstall_app(
 
 async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> Result<(), String> {
     let output = timed_output(
-        no_window_tokio_cmd("winget").args([
+        winget_tokio_cmd().args([
             "uninstall",
             "--id",
             winget_id,
@@ -927,7 +979,7 @@ async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> R
 
     if let Some(name) = fallback_name {
         let fallback = timed_output(
-            no_window_tokio_cmd("winget").args([
+            winget_tokio_cmd().args([
                 "uninstall",
                 "--name",
                 name,
@@ -990,7 +1042,7 @@ async fn run_winget_install_or_upgrade(
         format!("{action_label} {app_name}..."),
     );
 
-    let mut child = no_window_tokio_cmd("winget")
+    let mut child = winget_tokio_cmd()
         .args([
             subcmd,
             "--id",

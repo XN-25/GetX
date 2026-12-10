@@ -325,6 +325,7 @@ export const DEFAULT_UPDATE_PREFS: UpdatePrefs = {
   schedule: 'onLaunch',
   defaultMode: 'notify',
   lastAutoScanAt: null,
+  lastNotifyAt: null,
   perApp: {},
   notifiedUpdates: {},
   autoUpdateAttempts: {},
@@ -527,6 +528,8 @@ interface InstallState {
   clearAutoUpdateFailure: (appId: string) => Promise<void>;
   markUpdatesNotified: (versions: Record<string, string>) => Promise<void>;
   recordAutoScan: () => Promise<void>;
+  /** Stamps the notification throttle (lastNotifyAt) after a notification fires. */
+  recordUpdateNotify: () => Promise<void>;
   cancelInstall: (appId: string) => Promise<void>;
   openApp: (appId: string, wingetId?: string, name?: string) => Promise<void>;
   uninstallApp: (appId: string, wingetId?: string, name?: string) => Promise<void>;
@@ -1718,6 +1721,18 @@ export const useInstallStore = create<InstallState>((set, get) => {
         set({ updatePrefs: saved });
       } catch {
         // Non-fatal.
+      }
+    },
+
+    recordUpdateNotify: async () => {
+      try {
+        const fresh = await invoke<UpdatePrefs>('get_update_prefs');
+        const saved = await invoke<UpdatePrefs>('save_update_prefs', {
+          prefs: { ...DEFAULT_UPDATE_PREFS, ...fresh, lastNotifyAt: Date.now() },
+        });
+        set({ updatePrefs: saved });
+      } catch {
+        // Non-fatal: worst case the next scan notifies again.
       }
     },
 

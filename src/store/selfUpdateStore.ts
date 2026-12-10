@@ -1,5 +1,7 @@
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
+import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { create } from 'zustand';
 
 /**
@@ -8,8 +10,10 @@ import { create } from 'zustand';
  * Rules (by design):
  *  - checks are silent; failures never crash or nag (offline, GitHub down,
  *    bad manifest all land in `error` and surface only as short toasts);
- *  - download + install runs ONLY on an explicit user click;
- *  - the app relaunches only after the user confirms the restart prompt.
+ *  - with the window open, download + install runs ONLY on an explicit user
+ *    click, and the app relaunches only after the user confirms the restart;
+ *  - with the window hidden (tray), the update installs and relaunches
+ *    automatically, coming back up in the tray without popping the window.
  */
 
 export type SelfUpdateStatus =
@@ -38,6 +42,8 @@ interface SelfUpdateStore extends SelfUpdateState {
   check: (opts?: { silent?: boolean }) => Promise<void>;
   downloadAndInstall: () => Promise<void>;
   restartNow: () => Promise<void>;
+  /** Background path: install + relaunch without asking (window hidden). */
+  autoInstallAndRelaunch: () => Promise<void>;
   dismiss: () => void;
   _update: Update | null;
 }
@@ -65,6 +71,12 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
           progress: null,
           _update: update,
         });
+        // Window hidden (tray/background): install and restart without
+        // asking. Window open: the existing banner + confirm flow applies.
+        const visible = await getCurrentWindow()
+          .isVisible()
+          .catch(() => true);
+        if (!visible) void get().autoInstallAndRelaunch();
       } else if (!silent) {
         set({ status: 'upToDate', version: null, notes: null, _update: null });
       } else {
@@ -116,12 +128,44 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
   },
 
   restartNow: async () => {
-    // Only ever called from the explicit confirm button.
+    // Only ever called from the explicit confirm button or the background
+    // auto path (which arms set_silent_relaunch before installing).
     try {
       await relaunch();
     } catch (err) {
       const msg = typeof err === 'string' ? err : String(err);
+      // Relaunch failed: never leave the tray-only marker armed, or the next
+      // manual launch would pop up hidden.
+      try {
+        await invoke('set_silent_relaunch', { enabled: false });
+      } catch {
+        // Non-fatal.
+      }
       set({ status: 'error', error: `Restart failed: ${msg}` });
+    }
+  },
+
+  autoInstallAndRelaunch: async () => {
+    if (get().status === 'downloading' || get().status === 'ready') return;
+    // Arm the tray-only marker before installing: the NSIS installer may
+    // replace the running process without returning, and the fresh instance
+    // must come back in the tray, not with a popped-open window.
+    try {
+      await invoke('set_silent_relaunch', { enabled: true });
+    } catch {
+      // Non-fatal: worst case the next launch shows the window.
+    }
+    await get().downloadAndInstall();
+    if (get().status === 'ready') {
+      await get().restartNow();
+    } else {
+      // Install failed (offline mid-download, bad manifest, …): unarm so a
+      // manual launch still opens the window normally.
+      try {
+        await invoke('set_silent_relaunch', { enabled: false });
+      } catch {
+        // Non-fatal.
+      }
     }
   },
 

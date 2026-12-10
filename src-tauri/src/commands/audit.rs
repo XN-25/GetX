@@ -73,6 +73,11 @@ pub struct UpdatePrefs {
     /// "notify" | "autoUpdate" | "never"
     pub default_mode: String,
     pub last_auto_scan_at: Option<i64>,
+    /// Timestamp (ms) of the last "updates available" notification. Throttles
+    /// notifications to the scan interval so an on-launch scan notifies at
+    /// most once a day instead of on every boot.
+    #[serde(default)]
+    pub last_notify_at: Option<i64>,
     /// Per-app override of `default_mode`, keyed by app id. Removed when the
     /// app is uninstalled so the file does not collect stale entries.
     #[serde(default)]
@@ -102,6 +107,7 @@ impl Default for UpdatePrefs {
             schedule: "onLaunch".to_string(),
             default_mode: "notify".to_string(),
             last_auto_scan_at: None,
+            last_notify_at: None,
             per_app: HashMap::new(),
             notified_updates: HashMap::new(),
             auto_update_attempts: HashMap::new(),
@@ -330,6 +336,46 @@ pub fn should_minimize_to_tray() -> bool {
     // The toggle alone decides: enabled hides to tray (background reminders
     // keep running), disabled exits the app fully.
     state.settings.minimize_to_tray
+}
+
+/// Marker file for background self-update relaunches: while it exists at
+/// startup, the app starts hidden in the tray instead of showing the window.
+fn silent_relaunch_flag_path() -> Result<PathBuf, String> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| "LOCALAPPDATA environment variable is not set".to_string())?;
+    Ok(PathBuf::from(local_app_data)
+        .join("GetX")
+        .join("silent-relaunch.flag"))
+}
+
+/// Arms (or disarms) the silent-relaunch marker for the next process start.
+/// Armed right before a background auto-update restarts the app so the new
+/// instance comes back in the tray; disarmed again if the install fails.
+#[tauri::command]
+pub fn set_silent_relaunch(enabled: bool) -> Result<(), String> {
+    let path = silent_relaunch_flag_path()?;
+    if enabled {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create GetX state dir: {e}"))?;
+        }
+        std::fs::write(&path, b"1").map_err(|e| format!("Failed to write relaunch flag: {e}"))
+    } else {
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Failed to clear relaunch flag: {e}")),
+        }
+    }
+}
+
+/// Removes the marker file and reports whether it was present. Called once
+/// during startup.
+pub fn consume_silent_relaunch_flag() -> bool {
+    let Ok(path) = silent_relaunch_flag_path() else {
+        return false;
+    };
+    std::fs::remove_file(&path).is_ok()
 }
 
 #[tauri::command]

@@ -86,6 +86,17 @@ export function useAutoUpdateScanner() {
       if (prefs.lastAutoScanAt !== null && elapsed < threshold) return;
     }
 
+    // Notifications follow the schedule too: on-launch scans check every
+    // boot, but the "N updates available" toast/notification only fires once
+    // per interval (at most daily) so boots stay quiet in between.
+    const notifyInterval =
+      prefs.schedule === 'weekly'
+        ? SEVEN_DAYS_MS
+        : prefs.schedule === 'monthly'
+          ? THIRTY_DAYS_MS
+          : ONE_DAY_MS;
+    const notifyDue = now - (prefs.lastNotifyAt ?? 0) >= notifyInterval;
+
     scanningRef.current = true;
     try {
       await store.checkUpdates({ force: true });
@@ -101,14 +112,14 @@ export function useAutoUpdateScanner() {
       // notification, autoUpdate installs, "never" (manual) gets nothing.
       const modeOf = (item: AppUpdateInfo) => resolveUpdateMode(after.updatePrefs, item.appId);
 
-      // 1. Notify once per new (appId, version) pair — but only for apps
-      //    whose resolved mode is "notify".
+      // 1. Notify once per new (appId, version) pair, and at most once per
+      //    schedule interval — only for apps whose resolved mode is "notify".
       const newOnes = updateList.filter(
         item =>
           modeOf(item) === 'notify' &&
           prefs.notifiedUpdates[item.appId] !== item.availableVersion
       );
-      if (newOnes.length > 0) {
+      if (newOnes.length > 0 && notifyDue) {
         const granted = await ensureNotificationPermission();
         if (granted) {
           sendNotification({
@@ -120,6 +131,7 @@ export function useAutoUpdateScanner() {
           message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
           type: 'info',
         });
+        await after.recordUpdateNotify();
       }
 
       // 2. Mark only the updates covered by a notification as notified, and
@@ -127,12 +139,15 @@ export function useAutoUpdateScanner() {
       //    switching them to Notify later surfaces the pending version
       //    instead of silently suppressing it. Auto-updated apps are tracked
       //    separately via autoUpdateAttempts; notifiedUpdates does not gate
-      //    auto-updating.
+      //    auto-updating. When the throttle skipped the notification, the
+      //    versions stay unmarked so the due scan still surfaces them.
       const notified: Record<string, string> = {};
-      for (const item of updateList) {
-        const mode = modeOf(item);
-        if (mode === 'notify') {
-          notified[item.appId] = item.availableVersion;
+      if (newOnes.length > 0 && notifyDue) {
+        for (const item of updateList) {
+          const mode = modeOf(item);
+          if (mode === 'notify') {
+            notified[item.appId] = item.availableVersion;
+          }
         }
       }
 

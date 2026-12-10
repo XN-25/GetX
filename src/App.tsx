@@ -119,14 +119,24 @@ export default function App() {
   useReminderScheduler();
   useAutoUpdateScanner();
 
-  // Stage 4: silent self-update check shortly after launch. Failures
+  // Stage 4: silent self-update check shortly after launch, then re-check
+  // every 6 hours while the app runs (also hidden to tray). Failures
   // (offline, GitHub unreachable, bad manifest) are swallowed here on
   // purpose — the user only sees anything when an update actually exists.
+  // When the window is hidden, an available update installs + relaunches
+  // automatically (see selfUpdateStore).
   useEffect(() => {
+    const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
     const t = setTimeout(() => {
       void useSelfUpdateStore.getState().check({ silent: true });
     }, 8000);
-    return () => clearTimeout(t);
+    const interval = setInterval(() => {
+      void useSelfUpdateStore.getState().check({ silent: true });
+    }, SIX_HOURS_MS);
+    return () => {
+      clearTimeout(t);
+      clearInterval(interval);
+    };
   }, []);
 
   const showWingetBanner =
