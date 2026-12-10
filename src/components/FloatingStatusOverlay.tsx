@@ -144,7 +144,7 @@ export default function FloatingStatusOverlay() {
                     onClick={() => {
                       dismissToast(toast.id);
                       if (toast.retryKind === 'winget_package') {
-                        startWingetInstall(toast.appId!, toast.wingetName ?? toast.appId!);
+                        startWingetInstall(toast.appId!, toast.wingetName ?? toast.appId!, toast.wingetSource);
                       } else if (toast.retryKind === 'upgrade') {
                         upgradeApp(toast.appId!);
                       } else {

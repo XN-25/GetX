@@ -553,12 +553,14 @@ export default function SettingsView() {
 function SelfUpdateCard() {
   const status = useSelfUpdateStore(s => s.status);
   const version = useSelfUpdateStore(s => s.version);
+  const notes = useSelfUpdateStore(s => s.notes);
   const error = useSelfUpdateStore(s => s.error);
   const checking = useSelfUpdateStore(s => s.checking);
   const progress = useSelfUpdateStore(s => s.progress);
   const check = useSelfUpdateStore(s => s.check);
   const downloadAndInstall = useSelfUpdateStore(s => s.downloadAndInstall);
   const restartNow = useSelfUpdateStore(s => s.restartNow);
+  const dismiss = useSelfUpdateStore(s => s.dismiss);
   const pushToast = useInstallStore(s => s.pushToast);
 
   async function handleCheck() {
@@ -630,6 +632,42 @@ function SelfUpdateCard() {
           </span>
         )}
       </div>
+      {['available', 'downloading', 'ready', 'error'].includes(status) && (
+        <div className="mt-4 pt-3 border-t border-overlay/[0.08]">
+          {version && <p className="text-xs font-semibold text-ink mb-1">GetX {version}</p>}
+          {notes && status !== 'error' && (
+            <p className="text-xs text-muted leading-relaxed mb-3 whitespace-pre-line break-words">
+              {notes.length > 360 ? `${notes.slice(0, 360).trimEnd()}…` : notes}
+            </p>
+          )}
+          {status === 'downloading' && (
+            <div className="h-1.5 rounded-full bg-overlay/[0.08] overflow-hidden mb-3" role="progressbar" aria-label="GetX update download progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? 0}>
+              <div className="h-full rounded-full bg-accent transition-all duration-200" style={{ width: `${progress ?? 5}%` }} />
+            </div>
+          )}
+          {status === 'error' && (
+            <p className="text-xs text-dangerAccent leading-relaxed break-words mb-3">{error ?? 'The GetX update failed.'}</p>
+          )}
+          <div className="flex items-center gap-2">
+            {status === 'available' && (
+              <button type="button" onClick={() => void downloadAndInstall()} className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-accent/90 active:scale-95 transition-all">Download and install</button>
+            )}
+            {status === 'ready' && (
+              <button type="button" onClick={() => void restartNow()} className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-accent/90 active:scale-95 transition-all">Restart now</button>
+            )}
+            {status === 'error' && (
+              <button type="button" onClick={() => {
+                const update = useSelfUpdateStore.getState()._update;
+                if (update) void downloadAndInstall();
+                else void handleCheck();
+              }} disabled={checking} className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-accent/90 disabled:opacity-50">{checking ? 'Checking…' : 'Retry'}</button>
+            )}
+            {status !== 'downloading' && (
+              <button type="button" onClick={dismiss} className="h-8 px-3 rounded-full text-xs font-medium text-ink/60 hover:text-ink hover:bg-overlay/[0.06]">Dismiss</button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

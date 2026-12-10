@@ -4,6 +4,7 @@ use crate::state::{
     emit_progress, no_window_std_cmd, no_window_tokio_cmd, portable_app_dir, timed_output, AppState,
 };
 use serde::{Deserialize, Serialize};
+use futures_util::future::join_all;
 use std::collections::HashMap;
 use std::process::Stdio;
 use tauri::{AppHandle, State};
@@ -182,21 +183,59 @@ pub async fn search_winget(query: String) -> Result<Vec<WingetSearchResult>, Str
     .await?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let rows = parse_winget_table(&stdout);
-
-    Ok(rows
-        .into_iter()
-        .take(15)
-        // Width-truncated ids are not installable (`--exact` would fail with
-        // "No package found matching input criteria") — never return them.
-        .filter(|r| !r.truncated)
-        .map(|r| WingetSearchResult {
-            name: r.name,
-            id: r.id,
-            version: r.version,
-            source: r.source,
+    let rows = parse_winget_table(&stdout).into_iter().take(15).collect::<Vec<_>>();
+    let resolved = join_all(rows.into_iter().map(|mut row| async move {
+        if is_truncated_field(&row.id) {
+            if let Some(id) = resolve_truncated_winget_id(&row.id, &row.source).await {
+                row.id = id;
+            } else {
+                return None;
+            }
+        }
+        Some(WingetSearchResult {
+            name: row.name,
+            id: row.id,
+            version: row.version,
+            source: row.source,
         })
-        .collect())
+    }))
+    .await;
+
+    Ok(resolved.into_iter().flatten().collect())
+}
+
+/// Resolve table-shortened IDs through WinGet's package details output. Only
+/// accept a full bracketed package ID that begins with the visible prefix.
+async fn resolve_truncated_winget_id(id_prefix: &str, source: &str) -> Option<String> {
+    let prefix = id_prefix.trim_end_matches('…');
+    if prefix.is_empty() {
+        return None;
+    }
+    let mut command = winget_tokio_cmd();
+    command.args(["show", "--id", prefix, "--accept-source-agreements", "--disable-interactivity"]);
+    if source == "winget" || source == "msstore" {
+        command.args(["--source", source]);
+    }
+    let output = timed_output(&mut command, 15, "winget show truncated search result")
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let candidates = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+        let (_, rest) = line.trim().split_once('[')?;
+        let candidate = rest.split_once(']')?.0.trim();
+        (candidate.len() > prefix.len()
+            && !is_truncated_field(candidate)
+            && candidate
+                .get(..prefix.len())
+                .is_some_and(|value| value.eq_ignore_ascii_case(prefix)))
+        .then(|| candidate.to_string())
+    }).collect::<Vec<_>>();
+    let mut unique = candidates;
+    unique.sort_unstable_by_key(|value| value.to_ascii_lowercase());
+    unique.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    (unique.len() == 1).then(|| unique.remove(0))
 }
 
 /// Fetches package metadata (`Publisher`, `Description`, `Homepage`, `License`, `Installer Url`) via `winget show`.
@@ -250,12 +289,11 @@ pub async fn install_winget_package(
     winget_id: String,
     name: String,
     app_id: Option<String>,
-    // Real source of the search result ("winget" / "msstore") when known;
-    // omitted by the frontend for now, in which case no --source is forced.
+    // Real source of the search result ("winget" / "msstore") when known.
     source: Option<String>,
 ) -> Result<(), String> {
     let phase_key = app_id.unwrap_or_else(|| winget_id.clone());
-    let reg = state.register_install(&phase_key).await;
+    let reg = state.register_install(&phase_key).await?;
     let cancel_check = reg.cancel_rx.clone();
     let result = run_winget_install_or_upgrade(
         &app,
@@ -326,7 +364,7 @@ pub async fn install_app(
     app_id: String,
 ) -> Result<(), String> {
     let catalog_app = find_app(&app_id)?;
-    let reg = state.register_install(&app_id).await;
+    let reg = state.register_install(&app_id).await?;
     let cancel_check = reg.cancel_rx.clone();
 
     let result = match catalog_app.install_method {
@@ -370,7 +408,7 @@ pub async fn upgrade_app(
     winget_id: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
-    let reg = state.register_install(&app_id).await;
+    let reg = state.register_install(&app_id).await?;
     let cancel_check = reg.cancel_rx.clone();
 
     let result = if let Ok(catalog_app) = find_app(&app_id) {

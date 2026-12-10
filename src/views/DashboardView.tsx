@@ -70,6 +70,7 @@ export default function DashboardView() {
   const setPcCloneOpen = useInstallStore(s => s.setPcCloneOpen);
   const setAiSettingsOpen = useInstallStore(s => s.setAiSettingsOpen);
   const checkUpdates = useInstallStore(s => s.checkUpdates);
+  const setActiveNav = useInstallStore(s => s.setActiveNav);
   const checkingUpdates = useInstallStore(s => s.checkingUpdates);
   const updatesError = useInstallStore(s => s.updatesError);
 
@@ -264,15 +265,27 @@ export default function DashboardView() {
           <div className={`text-2xl font-bold font-mono ${updateCount > 0 ? 'text-accent' : 'text-ink'}`}>
             {updateCount}
           </div>
-          <p className="text-[11px] text-ink/40 mt-1">
-            {updateCount > 0
-              ? 'Updates ready in Updates tab'
-              : checkingUpdates
-                ? 'Checking for updates…'
-                : updatesError
-                  ? 'Update check failed — list may be stale'
-                  : 'All packages current'}
-          </p>
+          {updatesError ? (
+            <div className="mt-1">
+              <p className="text-[11px] text-warning">
+                Update scan failed; {updateCount > 0 ? 'this count may be stale.' : 'no current result is available.'}
+              </p>
+              <div className="flex gap-3 mt-1">
+                {updateCount > 0 && (
+                  <button type="button" onClick={() => setActiveNav('updates')} className="text-[11px] text-accent hover:text-ink">
+                    View list
+                  </button>
+                )}
+                <button type="button" onClick={() => void checkUpdates({ force: true })} disabled={checkingUpdates} className="text-[11px] text-accent hover:text-ink disabled:opacity-50">
+                  Retry scan
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-[11px] text-ink/40 mt-1">
+              {checkingUpdates ? 'Checking for updates…' : updateCount > 0 ? 'Updates ready in Updates tab' : 'All packages current'}
+            </p>
+          )}
         </div>
 
         <div className="rounded-2xl p-4 bg-surface border border-overlay/[0.08]">

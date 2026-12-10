@@ -5,15 +5,35 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { create } from 'zustand';
 
-/** Sends an OS notification when the window may be hidden (or as a heads-up
- *  alongside the banner); failures are silently ignored — it is a nicety. */
+/** Sends an OS notification; permission and platform failures are non-fatal. */
 async function notifySelfUpdate(title: string, body: string): Promise<void> {
   try {
     let granted = await isPermissionGranted();
     if (!granted) granted = (await requestPermission()) === 'granted';
-    if (granted) sendNotification({ title, body });
+    if (granted) await sendNotification({ title, body });
   } catch {
     // Notifications are best-effort.
+  }
+}
+
+async function notifySelfUpdateAvailable(version: string): Promise<void> {
+  const key = 'getx:self-update-notified-version';
+  try {
+    if (localStorage.getItem(key) === version) return;
+    await notifySelfUpdate(`GetX ${version} is available`, 'Open Updates or Settings to download and install.');
+    localStorage.setItem(key, version);
+  } catch {
+    // Storage may be unavailable in a restricted webview; keep the update usable.
+  }
+}
+
+async function isWindowBackgrounded(): Promise<boolean> {
+  try {
+    const window = getCurrentWindow();
+    const [visible, focused] = await Promise.all([window.isVisible(), window.isFocused()]);
+    return !visible || !focused;
+  } catch {
+    return false;
   }
 }
 
@@ -91,17 +111,10 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
         // Window hidden (tray/background): install and restart without
         // asking. Window open: banner + sidebar badge + an OS heads-up;
         // install stays click-gated.
-        const visible = await getCurrentWindow()
-          .isVisible()
-          .catch(() => true);
-        if (!visible) {
+        if (await isWindowBackgrounded()) {
           void get().autoInstallAndRelaunch();
-        } else {
-          void notifySelfUpdate(
-            `GetX ${update.version} is available`,
-            'Open Updates to download and install.'
-          );
         }
+        void notifySelfUpdateAvailable(update.version);
       } else if (!silent) {
         set({ status: 'upToDate', version: null, notes: null, _update: null });
       } else {
@@ -117,6 +130,9 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
         error: msg,
         _update: silent ? get()._update : null,
       });
+      if (await isWindowBackgrounded()) {
+        void notifySelfUpdate('GetX update check failed', msg);
+      }
     } finally {
       set({ checking: false });
     }
@@ -156,10 +172,7 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
       set({ status: 'error', error: msg, progress: null });
       // If the window is hidden the in-app error banner won't be seen —
       // surface the failure as an OS notification instead.
-      const visible = await getCurrentWindow()
-        .isVisible()
-        .catch(() => true);
-      if (!visible) {
+      if (await isWindowBackgrounded()) {
         void notifySelfUpdate('GetX update failed', msg);
       }
     }

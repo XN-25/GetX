@@ -57,7 +57,7 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
   const selfUpdateStatus = useSelfUpdateStore(s => s.status);
   const selfUpdateVersion = useSelfUpdateStore(s => s.version);
   const selfUpdateActive =
-    selfUpdateStatus === 'available' || selfUpdateStatus === 'ready';
+    selfUpdateStatus === 'available' || selfUpdateStatus === 'downloading' || selfUpdateStatus === 'ready';
   const aiConfigError = useInstallStore(s => s.aiConfigError);
   const aiConfigured = useInstallStore(
     s => Boolean(s.aiConfig && (s.aiConfig.provider === 'ollama' || s.aiConfig.apiKey.trim()))
@@ -136,8 +136,10 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
             <Download size={13} className="flex-shrink-0" />
             <span className="min-w-0 truncate">
               {selfUpdateStatus === 'ready'
-                ? `Restart to install GetX ${selfUpdateVersion ?? ''}`
-                : `GetX ${selfUpdateVersion ?? ''} available`}
+                ? `Restart to update GetX ${selfUpdateVersion ?? ''}`
+                : selfUpdateStatus === 'downloading'
+                  ? `Downloading GetX ${selfUpdateVersion ?? ''}…`
+                  : `Update GetX ${selfUpdateVersion ?? ''}`}
             </span>
           </button>
         )}

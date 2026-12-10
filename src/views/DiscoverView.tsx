@@ -401,7 +401,7 @@ export default function DiscoverView() {
                                 </div>
                               </div>
                               <div onClick={e => e.stopPropagation()} className="flex-shrink-0">
-                                <GetButton appId={pkg.id} wingetName={pkg.name} size="sm" />
+                                <GetButton appId={pkg.id} wingetName={pkg.name} wingetSource={pkg.source} size="sm" />
                               </div>
                             </div>
                           );

@@ -51,10 +51,13 @@ impl Default for AppState {
 }
 
 impl AppState {
-    pub async fn register_install(&self, app_id: &str) -> InstallRegistration {
+    pub async fn register_install(&self, app_id: &str) -> Result<InstallRegistration, String> {
         let (tx, rx) = watch::channel(false);
         let token = INSTALL_TOKEN.fetch_add(1, Ordering::Relaxed);
         let mut guard = self.active_installs.lock().await;
+        if guard.contains_key(app_id) {
+            return Err(format!("An operation for {app_id} is already in progress"));
+        }
         guard.insert(
             app_id.to_string(),
             ActiveInstall {
@@ -63,10 +66,10 @@ impl AppState {
                 pid: None,
             },
         );
-        InstallRegistration {
+        Ok(InstallRegistration {
             token,
             cancel_rx: rx,
-        }
+        })
     }
 
     pub async fn set_pid(&self, app_id: &str, token: u64, pid: u32) {

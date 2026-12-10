@@ -4,6 +4,7 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { resolveUpdateMode, useInstallStore, type BatchSummary } from '../store/installStore';
 import type { AppUpdateInfo } from '../types/catalog';
 
@@ -23,6 +24,16 @@ async function ensureNotificationPermission(): Promise<boolean> {
       granted = perm === 'granted';
     }
     return granted;
+  } catch {
+    return false;
+  }
+}
+
+async function isWindowBackgrounded(): Promise<boolean> {
+  try {
+    const window = getCurrentWindow();
+    const [visible, focused] = await Promise.all([window.isVisible(), window.isFocused()]);
+    return !visible || !focused;
   } catch {
     return false;
   }
@@ -59,7 +70,7 @@ export function useAutoUpdateScanner() {
   const batchSummary = useInstallStore(s => s.batchSummary);
 
   const scanningRef = useRef(false);
-  const lastNotifiedBatchId = useRef<string | null>(null);
+  const lastNotifiedBatch = useRef<BatchSummary | null>(null);
 
   async function runScheduledScan(reason: 'open' | 'tick') {
     const store = useInstallStore.getState();
@@ -208,14 +219,14 @@ export function useAutoUpdateScanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialized, updatePrefsLoaded]);
 
-  // One summary notification per finished auto-update batch (manual batches
-  // show their summary in the in-app banner instead).
+  // One summary notification per auto batch; a manual batch only notifies
+  // when it failed while the window was in the background.
   useEffect(() => {
-    if (!batchSummary || !batchSummary.auto || batchSummary.running) return;
+    if (!batchSummary || batchSummary.running) return;
     const summary = batchSummary as BatchSummary;
-    const batchId = `${summary.completed}-${summary.failed.length}-${summary.succeeded.length}`;
-    if (lastNotifiedBatchId.current === batchId) return;
-    lastNotifiedBatchId.current = batchId;
+    if (!summary.auto && summary.failed.length === 0) return;
+    if (lastNotifiedBatch.current === summary) return;
+    lastNotifiedBatch.current = summary;
 
     const parts: string[] = [];
     if (summary.succeeded.length > 0) {
@@ -226,13 +237,21 @@ export function useAutoUpdateScanner() {
     }
     if (parts.length === 0) return;
 
-    void ensureNotificationPermission().then(granted => {
+    void (async () => {
+      if (!summary.auto && !(await isWindowBackgrounded())) return;
+      const granted = await ensureNotificationPermission();
       if (granted) {
-        sendNotification({
-          title: 'GetX auto-update finished',
-          body: parts.join(', ') + '.',
-        });
+        try {
+          sendNotification({
+            title: 'GetX auto-update finished',
+            body: parts.join(', ') + '.',
+          });
+        } catch {
+          // Notification delivery is best-effort.
+        }
       }
+    })().catch(() => {
+      // Permission and platform errors never affect completed update work.
     });
   }, [batchSummary]);
 }

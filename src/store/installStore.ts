@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { applyTheme } from '../hooks/useTheme';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import catalogData from '../data/catalog.json';
@@ -25,6 +27,19 @@ import type {
   WingetStatus,
 } from '../types/catalog';
 import type { ShareAppRef, SharedPackPayload } from '../utils/shareCodec';
+
+async function notifyInstallFailureInBackground(name: string, message: string): Promise<void> {
+  try {
+    const window = getCurrentWindow();
+    const [visible, focused] = await Promise.all([window.isVisible(), window.isFocused()]);
+    if (visible && focused) return;
+    let granted = await isPermissionGranted();
+    if (!granted) granted = (await requestPermission()) === 'granted';
+    if (granted) await sendNotification({ title: `${name} update failed`, body: message });
+  } catch {
+    // Notifications are best-effort and must never interrupt the install queue.
+  }
+}
 
 const catalogMap = new Map<string, CatalogApp>(
   (catalogData as CatalogApp[]).map(app => [app.id, app])
@@ -277,6 +292,7 @@ export interface ToastItem {
   appId?: string;
   appName?: string;
   wingetName?: string;
+  wingetSource?: string | null;
   retryKind?: 'install' | 'upgrade' | 'winget_package';
 }
 
@@ -285,6 +301,7 @@ export interface QueueJob {
   kind: 'install' | 'upgrade' | 'winget_package';
   name?: string;
   wingetId?: string;
+  source?: string | null;
 }
 
 export interface BatchItem {
@@ -510,7 +527,7 @@ interface InstallState {
   setAiSettingsOpen: (open: boolean) => void;
   setAiAnalysisCache: (key: string, analysis: AiAppAnalysis) => void;
   startInstall: (appId: string) => void;
-  startWingetInstall: (wingetId: string, name: string, pkg?: WingetSearchResult) => void;
+  startWingetInstall: (wingetId: string, name: string, source?: string | null) => void;
   enqueuePack: (appIds: string[]) => void;
   upgradeApp: (appId: string, wingetId?: string, name?: string) => void;
   updateAll: () => void;
@@ -620,7 +637,11 @@ export const useInstallStore = create<InstallState>((set, get) => {
       };
     } else if (nextJob.kind === 'winget_package') {
       cmd = 'install_winget_package';
-      args = { wingetId: nextJob.appId, name: nextJob.name ?? nextJob.appId };
+      args = {
+        wingetId: nextJob.appId,
+        name: nextJob.name ?? nextJob.appId,
+        source: nextJob.source === 'winget' || nextJob.source === 'msstore' ? nextJob.source : null,
+      };
     } else if (catalogMap.has(nextJob.appId)) {
       cmd = 'install_app';
       args = { appId: nextJob.appId };
@@ -733,8 +754,16 @@ export const useInstallStore = create<InstallState>((set, get) => {
           appId: nextJob.appId,
           appName,
           wingetName: nextJob.kind === 'winget_package' ? appName : undefined,
+          wingetSource: nextJob.kind === 'winget_package' ? nextJob.source : undefined,
           retryKind: nextJob.kind,
         });
+      }
+
+      const failedBatch = get().batchSummary;
+      if (!wasUserCancelled && !failedBatch?.running) {
+        const failedAppName =
+          nextJob.name ?? catalogMap.get(nextJob.appId)?.name ?? nextJob.appId;
+        void notifyInstallFailureInBackground(failedAppName, errMsg);
       }
 
       noteBatchJobOutcome(
@@ -1088,6 +1117,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
                   appId,
                   appName,
                   wingetName: active?.kind === 'winget_package' ? appName : undefined,
+                  wingetSource: active?.kind === 'winget_package' ? active.source : undefined,
                   retryKind: active?.kind ?? 'install',
                 });
               }
@@ -1336,12 +1366,8 @@ export const useInstallStore = create<InstallState>((set, get) => {
       enqueueJob({ appId, kind: 'install' });
     },
 
-    startWingetInstall: (wingetId: string, name: string, pkg?: WingetSearchResult) => {
-      if (pkg) {
-        const item = buildCatalogItemFromWinget(pkg);
-        set(s => ({ wingetMeta: { ...s.wingetMeta, [wingetId]: item } }));
-      }
-      enqueueJob({ appId: wingetId, kind: 'winget_package', name });
+    startWingetInstall: (wingetId: string, name: string, source?: string | null) => {
+      enqueueJob({ appId: wingetId, kind: 'winget_package', name, source });
     },
 
     enqueuePack: (appIds: string[]) => {

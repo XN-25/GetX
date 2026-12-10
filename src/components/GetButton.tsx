@@ -7,6 +7,7 @@ interface GetButtonProps {
   appId: string;
   size?: 'sm' | 'md';
   wingetName?: string;
+  wingetSource?: string | null;
 }
 
 function ProgressRing({ progress, size }: { progress: number; size: 'sm' | 'md' }) {
@@ -50,7 +51,7 @@ function ProgressRing({ progress, size }: { progress: number; size: 'sm' | 'md' 
   );
 }
 
-export default function GetButton({ appId, size = 'md', wingetName }: GetButtonProps) {
+export default function GetButton({ appId, size = 'md', wingetName, wingetSource }: GetButtonProps) {
   const phase = useInstallStore(s => s.phases[appId] ?? 'idle');
   const progress = useInstallStore(s => s.progress[appId] ?? 0);
   const startInstall = useInstallStore(s => s.startInstall);
@@ -71,7 +72,7 @@ export default function GetButton({ appId, size = 'md', wingetName }: GetButtonP
 
   function triggerInstall() {
     if (wingetName) {
-      startWingetInstall(appId, wingetName);
+      startWingetInstall(appId, wingetName, wingetSource);
     } else {
       startInstall(appId);
     }
