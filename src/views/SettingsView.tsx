@@ -593,10 +593,14 @@ function SelfUpdateCard() {
       <button
         type="button"
         onClick={() => void handleCheck()}
-        disabled={checking || status === 'downloading'}
+        disabled={checking || status === 'downloading' || status === 'ready'}
         className="h-8 px-4 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/[0.8] border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors disabled:opacity-50"
       >
-        {checking ? 'Checking…' : 'Check for GetX updates'}
+        {checking
+          ? 'Checking…'
+          : status === 'ready'
+            ? 'Restart ready in Updates'
+            : 'Check for GetX updates'}
       </button>
     </div>
   );

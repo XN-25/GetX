@@ -59,7 +59,11 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
 
   check: async (opts) => {
     const silent = opts?.silent ?? false;
-    if (get().checking || get().status === 'downloading' || get().status === 'ready') return;
+    const st = get();
+    if (st.checking || st.status === 'downloading' || st.status === 'ready') return;
+    // A silent background re-check must never clobber an update that is
+    // already surfaced (or mid-flow): skip it entirely.
+    if (silent && st.status === 'available') return;
     set({ checking: true, status: silent ? get().status : 'checking', error: null });
     try {
       const update = await check();
@@ -86,7 +90,12 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
     } catch (err) {
       const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
       // Offline / GitHub unreachable / bad manifest: keep the app fully usable.
-      set({ status: silent ? get().status : 'error', error: msg, _update: null });
+      // A silent failure preserves any update object already in hand.
+      set({
+        status: silent ? get().status : 'error',
+        error: msg,
+        _update: silent ? get()._update : null,
+      });
     } finally {
       set({ checking: false });
     }
@@ -171,7 +180,7 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
 
   dismiss: () => {
     if (get().status !== 'downloading') {
-      set({ status: 'idle', version: null, notes: null, progress: null, error: null });
+      set({ status: 'idle', version: null, notes: null, progress: null, error: null, _update: null });
     }
   },
 }));

@@ -148,6 +148,11 @@ export default function UpdatesView() {
         </div>
       </div>
 
+      {/* Stage 4: GetX self-update banner — rendered above the WinGet state
+          blocks so it stays visible even when the app list is empty,
+          checking, or errored. Renders null when inactive. */}
+      <SelfUpdateBanner />
+
       {checkingUpdates && updateList.length === 0 ? (
         <div className="flex flex-col items-center justify-center flex-1 py-20 text-center">
           <div className="w-7 h-7 border-2 border-overlay/15 border-t-accent rounded-full animate-spin-cw mb-4" />
@@ -204,8 +209,6 @@ export default function UpdatesView() {
           )}
 
           <BatchSummaryBanner />
-
-          <SelfUpdateBanner />
 
           {/* Select-all row */}
           <label className="flex items-center gap-2.5 px-1 pb-1 select-none cursor-pointer w-fit">
@@ -376,14 +379,66 @@ function SelfUpdateBanner() {
   const version = useSelfUpdateStore(s => s.version);
   const notes = useSelfUpdateStore(s => s.notes);
   const progress = useSelfUpdateStore(s => s.progress);
+  const error = useSelfUpdateStore(s => s.error);
+  const check = useSelfUpdateStore(s => s.check);
   const downloadAndInstall = useSelfUpdateStore(s => s.downloadAndInstall);
   const restartNow = useSelfUpdateStore(s => s.restartNow);
   const dismiss = useSelfUpdateStore(s => s.dismiss);
 
-  if (status !== 'available' && status !== 'downloading' && status !== 'ready') return null;
+  if (
+    status !== 'available' &&
+    status !== 'downloading' &&
+    status !== 'ready' &&
+    status !== 'error'
+  ) {
+    return null;
+  }
+
+  // Failed check/download: surface the reason instead of silently vanishing.
+  // Retry re-attempts the install when the update object is still in hand,
+  // otherwise it re-runs the check.
+  if (status === 'error') {
+    return (
+      <div className="mb-2.5 px-4 py-3.5 rounded-2xl bg-dangerAccent/[0.07] border border-dangerAccent/25">
+        <div className="flex items-start gap-3">
+          <AlertTriangle
+            size={15}
+            className="text-dangerAccent flex-shrink-0 mt-0.5"
+            strokeWidth={1.75}
+          />
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-semibold text-ink">GetX update failed</div>
+            <p className="text-xs text-ink/60 mt-1 leading-relaxed break-words">
+              {error ?? 'Unknown error.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button
+              type="button"
+              onClick={dismiss}
+              className="h-7 px-3.5 rounded-full text-xs font-medium bg-overlay/[0.06] text-ink/70 border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink transition-colors"
+            >
+              Dismiss
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const s = useSelfUpdateStore.getState();
+                if (s._update) void s.downloadAndInstall();
+                else void s.check({});
+              }}
+              className="h-7 px-3.5 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="px-4 py-3.5 rounded-2xl bg-accent/[0.07] border border-accent/25">
+    <div className="mb-2.5 px-4 py-3.5 rounded-2xl bg-accent/[0.07] border border-accent/25">
       <div className="flex items-start gap-3">
         <Sparkles size={15} className="text-accent flex-shrink-0 mt-0.5" strokeWidth={1.75} />
         <div className="flex-1 min-w-0">
