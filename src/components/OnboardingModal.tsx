@@ -157,6 +157,7 @@ export default function OnboardingModal() {
   // Startup step: mirrors the OS autostart state while the modal is open.
   const [autostartChecked, setAutostartChecked] = useState(false);
   const [autostartBusy, setAutostartBusy] = useState(false);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotion();
 
@@ -171,11 +172,30 @@ export default function OnboardingModal() {
     const stored = useInstallStore.getState().aiConfig;
     setStep(0);
     setAiTest(null);
-    // Startup step: prefill from the real autostart state so the checkbox
-    // shows what actually happens on sign-in.
-    isEnabled()
-      .then(value => setAutostartChecked(value))
-      .catch(() => setAutostartChecked(false));
+    setScheduleError(null);
+    // On first run, launch-on-sign-in is enabled by default. Replay Guide
+    // respects the user's existing OS setting and never silently re-enables it.
+    let cancelled = false;
+    const enableByDefault = !useInstallStore.getState().onboardingCompleted;
+    setAutostartChecked(enableByDefault);
+    setAutostartBusy(true);
+    void (async () => {
+      try {
+        const alreadyEnabled = await isEnabled();
+        if (!alreadyEnabled && enableByDefault) await enable();
+        if (!cancelled) setAutostartChecked(alreadyEnabled || enableByDefault);
+      } catch (err) {
+        if (!cancelled) {
+          setAutostartChecked(false);
+          pushToast({
+            message: `Could not enable launch on sign-in by default: ${typeof err === 'string' ? err : String(err)}`,
+            type: 'error',
+          });
+        }
+      } finally {
+        if (!cancelled) setAutostartBusy(false);
+      }
+    })();
     setAiDraft(prev =>
       stored
         ? { ...stored }
@@ -186,7 +206,10 @@ export default function OnboardingModal() {
             baseUrl: '',
           }
     );
-  }, [open]);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, pushToast]);
 
   const skip = useCallback(() => {
     // Escape / Skip complete onboarding so the guide does not reopen on the
@@ -194,8 +217,28 @@ export default function OnboardingModal() {
     void completeOnboarding();
   }, [completeOnboarding]);
 
-  const goNext = useCallback(() => setStep(s => Math.min(s + 1, STEPS.length - 1)), []);
+  const goNext = useCallback(() => {
+    if (step === 6 && !ONBOARDING_SCHEDULE_OPTIONS.some(option => option.id === updatePrefs.schedule)) {
+      setScheduleError('Choose a check schedule before continuing.');
+      return;
+    }
+    setScheduleError(null);
+    setStep(current => Math.min(current + 1, STEPS.length - 1));
+  }, [step, updatePrefs.schedule]);
   const goBack = useCallback(() => setStep(s => Math.max(s - 1, 0)), []);
+
+  const goToStep = useCallback((target: number) => {
+    const scheduleSelected = ONBOARDING_SCHEDULE_OPTIONS.some(
+      option => option.id === updatePrefs.schedule
+    );
+    if (target > 6 && !scheduleSelected) {
+      setStep(6);
+      setScheduleError('Choose a check schedule before continuing.');
+      return;
+    }
+    setScheduleError(null);
+    setStep(target);
+  }, [updatePrefs.schedule]);
 
   // Keyboard: Escape skips, arrow keys move between steps.
   useEffect(() => {
@@ -320,7 +363,7 @@ export default function OnboardingModal() {
                 <button
                   key={label}
                   type="button"
-                  onClick={() => setStep(i)}
+                  onClick={() => goToStep(i)}
                   aria-label={`Go to step ${i + 1}: ${label}`}
                   aria-current={i === step}
                   className={`h-2 rounded-full transition-all duration-200 ${
@@ -603,7 +646,10 @@ export default function OnboardingModal() {
                         <button
                           key={option.id}
                           type="button"
-                          onClick={() => void setUpdateSchedule(option.id)}
+                          onClick={() => {
+                            setScheduleError(null);
+                            void setUpdateSchedule(option.id);
+                          }}
                           aria-pressed={selected}
                           className={`rounded-xl px-3.5 py-2.5 text-left border transition-all duration-150 ${
                             selected
@@ -619,6 +665,11 @@ export default function OnboardingModal() {
                       );
                     })}
                   </div>
+                  {scheduleError && (
+                    <p role="alert" className="text-xs text-warning">
+                      {scheduleError}
+                    </p>
+                  )}
                 </div>
               )}
 
