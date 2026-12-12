@@ -1,5 +1,4 @@
 <div align="center">
-  <img src="./docs/assets/logo.png" alt="GetX logo" width="84" height="84" />
   <h1>GetX</h1>
   <p><strong>Set up, trust, and maintain your Windows PC in minutes.</strong></p>
   <p>A fast, lightweight Windows app store and maintenance assistant built with Tauri v2, Rust, and React — powered by WinGet.</p>
