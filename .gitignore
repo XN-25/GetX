@@ -7,3 +7,4 @@ src-tauri/gen/schemas/
 # Generated catalog artifact at the repo root (the bundled copy in
 # src/data/ IS tracked; this one is only for uploading to a host).
 /catalog.generated.json
+ROADMAP.md
