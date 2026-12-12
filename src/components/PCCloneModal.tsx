@@ -15,9 +15,18 @@ export default function PCCloneModal({ isOpen, onClose, onShare }: PCCloneModalP
 
   const allApps = useMemo(
     () =>
-      Object.values(installedApps).sort((a, b) =>
-        a.name.toLowerCase().localeCompare(b.name.toLowerCase())
-      ),
+      Object.values(installedApps)
+        .filter(app => {
+          const appId = app.appId.toLowerCase();
+          const id = app.id.toLowerCase();
+          return (
+            !appId.startsWith('local:') &&
+            !id.startsWith('local:') &&
+            id !== 'local pc' &&
+            app.name.toLowerCase() !== 'local pc'
+          );
+        })
+        .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
     [installedApps]
   );
 

@@ -1579,16 +1579,21 @@ fn extract_markdown_and_html_images(readme: &str, owner: &str, repo: &str) -> Ve
     }
 
     // 2. HTML <img src="...">
-    let lower = readme.to_lowercase();
+    // ASCII-only lowercasing preserves byte offsets into the original UTF-8 text.
+    let lower = readme.to_ascii_lowercase();
     let mut img_idx = 0;
-    while let Some(rel) = lower[img_idx..].find("<img") {
+    while let Some(rel) = lower.get(img_idx..).and_then(|rest| rest.find("<img")) {
         let tag_start = img_idx + rel;
-        let Some(tag_end_rel) = lower[tag_start..].find('>') else {
+        let Some(tag_end_rel) = lower.get(tag_start..).and_then(|rest| rest.find('>')) else {
             break;
         };
         let tag_end = tag_start + tag_end_rel;
-        let tag = &readme[tag_start..=tag_end];
-        let tag_lower = &lower[tag_start..=tag_end];
+        let (Some(tag), Some(tag_lower)) = (
+            readme.get(tag_start..=tag_end),
+            lower.get(tag_start..=tag_end),
+        ) else {
+            break;
+        };
 
         if let Some(src) = extract_attr_value(tag, tag_lower, "src") {
             if let Some(resolved) = resolve_github_raw_url(src, owner, repo) {
@@ -1608,17 +1613,22 @@ fn extract_website_images(html: &str, base_url: &str) -> Vec<String> {
     let Ok(base) = reqwest::Url::parse(base_url) else {
         return results;
     };
-    let lower = html.to_lowercase();
+    // ASCII-only lowercasing preserves byte offsets into the original UTF-8 text.
+    let lower = html.to_ascii_lowercase();
     let mut img_idx = 0;
 
-    while let Some(rel) = lower[img_idx..].find("<img") {
+    while let Some(rel) = lower.get(img_idx..).and_then(|rest| rest.find("<img")) {
         let tag_start = img_idx + rel;
-        let Some(tag_end_rel) = lower[tag_start..].find('>') else {
+        let Some(tag_end_rel) = lower.get(tag_start..).and_then(|rest| rest.find('>')) else {
             break;
         };
         let tag_end = tag_start + tag_end_rel;
-        let tag = &html[tag_start..=tag_end];
-        let tag_lower = &lower[tag_start..=tag_end];
+        let (Some(tag), Some(tag_lower)) = (
+            html.get(tag_start..=tag_end),
+            lower.get(tag_start..=tag_end),
+        ) else {
+            break;
+        };
 
         if let Some(src) = extract_attr_value(tag, tag_lower, "src") {
             let trimmed = src.trim();
@@ -1753,7 +1763,7 @@ fn parse_winget_table(output: &str) -> Vec<WingetRow> {
     for line in &lines[sep_idx + 1..] {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with("The following") {
-            continue;
+            break;
         }
         let name = slice_chars(line, 0, Some(id_start));
         let id = slice_chars(line, id_start, Some(ver_start));

@@ -69,6 +69,16 @@ export default function StarterPacksView() {
   const installedPool = useMemo(
     () =>
       Object.values(installedApps)
+        .filter(inst => {
+          const appId = inst.appId.toLowerCase();
+          const id = inst.id.toLowerCase();
+          return (
+            !appId.startsWith('local:') &&
+            !id.startsWith('local:') &&
+            id !== 'local pc' &&
+            inst.name.toLowerCase() !== 'local pc'
+          );
+        })
         .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
         .map(inst => ({
           key: inst.appId,

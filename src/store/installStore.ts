@@ -513,7 +513,7 @@ interface InstallState {
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
 
   scanInstalledApps: () => Promise<void>;
-  checkUpdates: (opts?: { force?: boolean }) => Promise<void>;
+  checkUpdates: (opts?: { force?: boolean }) => Promise<boolean>;
   loadAuditData: () => Promise<void>;
   saveReminderSettings: (settings: ReminderSettings) => Promise<void>;
   runSafetyAudit: () => Promise<SafetyAuditReport | null>;
@@ -1335,7 +1335,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
 
     checkUpdates: async (opts?: { force?: boolean }) => {
       const state = get();
-      if (state.checkingUpdates) return;
+      if (state.checkingUpdates) return false;
 
       // Staleness gate for automatic checks on tab mount: skip re-running the
       // (slow) winget upgrade scan when a fresh result already exists. Manual
@@ -1343,7 +1343,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
       const fresh =
         state.lastUpdateCheckAt !== null &&
         Date.now() - state.lastUpdateCheckAt < 5 * 60 * 1000;
-      if (!opts?.force && fresh && !state.updatesError) return;
+      if (!opts?.force && fresh && !state.updatesError) return false;
 
       set({ checkingUpdates: true, updatesError: null });
       try {
@@ -1353,10 +1353,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
           map[item.appId] = item;
         }
         set({ updates: map, lastUpdateCheckAt: Date.now() });
+        return true;
       } catch (err) {
         const msg = typeof err === 'string' ? err : String(err);
         set({ updatesError: msg });
         get().pushToast({ message: `Update check failed: ${msg}`, type: 'error' });
+        return false;
       } finally {
         set({ checkingUpdates: false });
       }

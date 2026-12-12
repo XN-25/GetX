@@ -30,8 +30,7 @@ async function notifySelfUpdateAvailable(version: string): Promise<void> {
 async function isWindowBackgrounded(): Promise<boolean> {
   try {
     const window = getCurrentWindow();
-    const [visible, focused] = await Promise.all([window.isVisible(), window.isFocused()]);
-    return !visible || !focused;
+    return !(await window.isVisible());
   } catch {
     return false;
   }

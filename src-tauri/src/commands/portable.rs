@@ -4,6 +4,7 @@ use crate::state::{
 };
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,12 @@ use tokio::sync::watch;
 
 /// Recursively searches up to `max_depth` for `exe_name` (case-insensitive) inside `dir`.
 pub fn find_exe_in_dir(dir: &Path, exe_name: &str, max_depth: usize) -> Option<PathBuf> {
-    if !dir.is_dir() {
+    if !dir.is_dir()
+        || (!exe_name.is_empty()
+            && (exe_name.chars().any(|c| matches!(c, '/' | '\\' | ':'))
+                || exe_name.contains("..")
+                || Path::new(exe_name).file_name() != Some(OsStr::new(exe_name))))
+    {
         return None;
     }
     let direct = dir.join(exe_name);

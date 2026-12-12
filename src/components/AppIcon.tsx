@@ -82,17 +82,31 @@ function matchSimpleIcon(
   wingetId?: string | null,
   appName?: string | null
 ): { icon: SimpleIcon; hex: string } | null {
-  if (slug && ICON_MAP[slug]) {
-    const entry = ICON_MAP[slug];
-    return { icon: entry.icon, hex: entry.hexOverride ?? entry.icon.hex };
+  const getEntry = (key: string) => {
+    if (!Object.prototype.hasOwnProperty.call(ICON_MAP, key)) return null;
+    const entry: unknown = ICON_MAP[key];
+    if (!entry || typeof entry !== 'object') return null;
+    const candidate = entry as { icon?: unknown; hexOverride?: unknown };
+    if (!candidate.icon || typeof candidate.icon !== 'object') return null;
+    const icon = candidate.icon as { hex?: unknown };
+    if (typeof icon.hex !== 'string') return null;
+    return {
+      icon: candidate.icon as SimpleIcon,
+      hex: typeof candidate.hexOverride === 'string' ? candidate.hexOverride : icon.hex,
+    };
+  };
+
+  if (slug) {
+    const entry = getEntry(slug);
+    if (entry) return entry;
   }
 
   const haystacks = [wingetId?.toLowerCase() ?? '', appName?.toLowerCase() ?? ''];
   for (const [kw, mappedSlug] of KEYWORD_TO_SLUG) {
     if (haystacks.some(h => h.includes(kw))) {
-      const entry = ICON_MAP[mappedSlug];
+      const entry = getEntry(mappedSlug);
       if (entry) {
-        return { icon: entry.icon, hex: entry.hexOverride ?? entry.icon.hex };
+        return entry;
       }
     }
   }

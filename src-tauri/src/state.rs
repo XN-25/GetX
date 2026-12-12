@@ -1,7 +1,8 @@
 use crate::commands::ai::AiConfig;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{watch, Mutex};
@@ -146,6 +147,13 @@ pub async fn timed_output(
 
 /// Returns `%LOCALAPPDATA%\GetX\Apps\<app_id>`.
 pub fn portable_app_dir(app_id: &str) -> Result<PathBuf, String> {
+    if app_id.is_empty()
+        || app_id.chars().any(|c| matches!(c, '/' | '\\' | ':'))
+        || app_id.contains("..")
+        || Path::new(app_id).file_name() != Some(OsStr::new(app_id))
+    {
+        return Err("Portable app ID must be a bare filename.".to_string());
+    }
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| "LOCALAPPDATA environment variable is not set".to_string())?;
     Ok(PathBuf::from(local_app_data)

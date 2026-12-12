@@ -1,6 +1,7 @@
 use crate::catalog::find_app;
 use crate::commands::portable::find_exe_in_dir;
 use crate::state::{no_window_std_cmd, no_window_tokio_cmd, portable_app_dir};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use winreg::enums::*;
 use winreg::RegKey;
@@ -14,6 +15,11 @@ pub async fn open_app(
     launch_exe: Option<String>,
     name: Option<String>,
 ) -> Result<(), String> {
+    if let Some(exe) = launch_exe.as_deref().filter(|s| !s.is_empty()) {
+        if !is_bare_filename(exe) {
+            return Err("Launch executable must be a bare filename.".to_string());
+        }
+    }
     let catalog_app = find_app(&app_id).ok();
 
     let resolved_name = catalog_app
@@ -30,6 +36,9 @@ pub async fn open_app(
         .map(|a| a.launch_exe.clone())
         .or(launch_exe)
         .unwrap_or_else(|| format!("{resolved_name}.exe"));
+    if !is_bare_filename(&resolved_launch_exe) {
+        return Err("Launch executable must be a bare filename.".to_string());
+    }
 
     let portable_exe = catalog_app
         .and_then(|a| a.executable_name.as_deref())
@@ -72,6 +81,13 @@ pub async fn open_app(
         "Could not locate executable '{}' for {}",
         resolved_launch_exe, resolved_name
     ))
+}
+
+fn is_bare_filename(value: &str) -> bool {
+    !value.is_empty()
+        && !value.chars().any(|c| matches!(c, '/' | '\\' | ':'))
+        && !value.contains("..")
+        && Path::new(value).file_name() == Some(OsStr::new(value))
 }
 
 /// Store app execution aliases live as stub executables in

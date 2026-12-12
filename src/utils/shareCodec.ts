@@ -20,6 +20,15 @@ export interface CustomPack {
   apps: ShareAppRef[];
 }
 
+const SAFE_WINGET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function validateWingetId(id: string): string {
+  if (!SAFE_WINGET_ID.test(id)) {
+    throw new Error(`Invalid package ID: ${id}`);
+  }
+  return id;
+}
+
 function toBase64Url(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = '';
@@ -94,6 +103,7 @@ export function decodeShareInput(raw: string): SharedPackPayload {
     if (!id) {
       throw new Error('Missing package id in getx://install link.');
     }
+    validateWingetId(id);
     return {
       version: 1,
       name: name ?? id,
@@ -122,7 +132,7 @@ function validatePayload(parsed: Partial<SharedPackPayload>): SharedPackPayload 
   const apps = parsed.apps
     .filter(a => a && typeof a.id === 'string' && a.id.trim().length > 0)
     .map(a => ({
-      id: a.id.trim(),
+      id: validateWingetId(a.id.trim()),
       name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : a.id.trim(),
       ...(typeof a.catalogId === 'string' && a.catalogId ? { catalogId: a.catalogId } : {}),
     }));
@@ -143,14 +153,16 @@ export function generateCmdCommand(apps: ShareAppRef[]): string {
   if (apps.length === 0) return '';
   return apps
     .map(
-      a =>
-        `winget install --id ${a.id} -e --accept-source-agreements --accept-package-agreements`
+      a => {
+        const id = validateWingetId(a.id);
+        return `winget install --id "${id}" -e --accept-source-agreements --accept-package-agreements`;
+      }
     )
     .join(' && ');
 }
 
 export function generatePowerShellCommand(apps: ShareAppRef[]): string {
   if (apps.length === 0) return '';
-  const quoted = apps.map(a => `"${a.id.replace(/"/g, '')}"`).join(', ');
+  const quoted = apps.map(a => `'${validateWingetId(a.id).replace(/'/g, "''")}'`).join(', ');
   return `$apps = @(${quoted}); foreach ($id in $apps) { winget install --id $id -e --silent --accept-source-agreements --accept-package-agreements }`;
 }

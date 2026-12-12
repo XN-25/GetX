@@ -1,4 +1,7 @@
 import { Activity, Compass, Download, KeyRound, Layers, LayoutGrid, RefreshCw, Settings } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
+import packageJson from '../../package.json';
 import { useInstallStore } from '../store/installStore';
 import { useSelfUpdateStore } from '../store/selfUpdateStore';
 
@@ -47,6 +50,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ active, onNavigate }: SidebarProps) {
+  const [appVersion, setAppVersion] = useState(packageJson.version);
   const updateCount = useInstallStore(s => Object.keys(s.updates).length);
   const installedCount = useInstallStore(s => Object.keys(s.installedApps).length);
   const unsignedCount = useInstallStore(s => s.safetyAudit?.unsignedCount ?? 0);
@@ -62,6 +66,20 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
   const aiConfigured = useInstallStore(
     s => Boolean(s.aiConfig && (s.aiConfig.provider === 'ollama' || s.aiConfig.apiKey.trim()))
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    void getVersion()
+      .then(version => {
+        if (!cancelled) setAppVersion(version);
+      })
+      .catch(() => {
+        // Keep the package version fallback outside a Tauri runtime.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <aside
@@ -169,7 +187,7 @@ export default function Sidebar({ active, onNavigate }: SidebarProps) {
             }`}
           />
         </button>
-        <span className="px-2 text-[10px] text-ink/20 font-mono">GetX v0.1.0</span>
+        <span className="px-2 text-[10px] text-ink/20 font-mono">GetX v{appVersion}</span>
       </div>
     </aside>
   );

@@ -125,6 +125,7 @@ const ONBOARDING_MODE_OPTIONS: Array<{ id: UpdateMode; label: string; hint: stri
 
 /** Onboarding "Check schedule" step options (same setting the scanner reads). */
 const ONBOARDING_SCHEDULE_OPTIONS: Array<{ id: UpdateSchedule; label: string; hint: string }> = [
+  { id: 'onLaunch', label: 'On app launch', hint: 'Check when GetX starts' },
   { id: 'daily', label: 'Daily', hint: 'Check once a day' },
   { id: 'weekly', label: 'Weekly', hint: 'Check once a week' },
   { id: 'monthly', label: 'Monthly', hint: 'Check once a month' },
@@ -173,22 +174,21 @@ export default function OnboardingModal() {
     setStep(0);
     setAiTest(null);
     setScheduleError(null);
-    // On first run, launch-on-sign-in is enabled by default. Replay Guide
-    // respects the user's existing OS setting and never silently re-enables it.
+    // Preselect launch-on-sign-in for first run, but do not change the OS
+    // setting until the user reaches and confirms the Startup step.
     let cancelled = false;
-    const enableByDefault = !useInstallStore.getState().onboardingCompleted;
-    setAutostartChecked(enableByDefault);
+    const defaultAutostart = !useInstallStore.getState().onboardingCompleted;
+    setAutostartChecked(defaultAutostart);
     setAutostartBusy(true);
     void (async () => {
       try {
         const alreadyEnabled = await isEnabled();
-        if (!alreadyEnabled && enableByDefault) await enable();
-        if (!cancelled) setAutostartChecked(alreadyEnabled || enableByDefault);
+        if (!cancelled) setAutostartChecked(alreadyEnabled || defaultAutostart);
       } catch (err) {
         if (!cancelled) {
           setAutostartChecked(false);
           pushToast({
-            message: `Could not enable launch on sign-in by default: ${typeof err === 'string' ? err : String(err)}`,
+            message: `Could not read launch on sign-in setting: ${typeof err === 'string' ? err : String(err)}`,
             type: 'error',
           });
         }
@@ -217,17 +217,39 @@ export default function OnboardingModal() {
     void completeOnboarding();
   }, [completeOnboarding]);
 
-  const goNext = useCallback(() => {
+  const applyAutostartPreference = useCallback(async () => {
+    if (autostartBusy) return false;
+    setAutostartBusy(true);
+    try {
+      const alreadyEnabled = await isEnabled();
+      if (autostartChecked !== alreadyEnabled) {
+        if (autostartChecked) await enable();
+        else await disable();
+      }
+      return true;
+    } catch (err) {
+      pushToast({
+        message: `Could not ${autostartChecked ? 'enable' : 'disable'} launch on sign-in: ${typeof err === 'string' ? err : String(err)}`,
+        type: 'error',
+      });
+      return false;
+    } finally {
+      setAutostartBusy(false);
+    }
+  }, [autostartBusy, autostartChecked, pushToast]);
+
+  const goNext = useCallback(async () => {
     if (step === 6 && !ONBOARDING_SCHEDULE_OPTIONS.some(option => option.id === updatePrefs.schedule)) {
       setScheduleError('Choose a check schedule before continuing.');
       return;
     }
+    if (step === 7 && !(await applyAutostartPreference())) return;
     setScheduleError(null);
     setStep(current => Math.min(current + 1, STEPS.length - 1));
-  }, [step, updatePrefs.schedule]);
+  }, [step, updatePrefs.schedule, applyAutostartPreference]);
   const goBack = useCallback(() => setStep(s => Math.max(s - 1, 0)), []);
 
-  const goToStep = useCallback((target: number) => {
+  const goToStep = useCallback(async (target: number) => {
     const scheduleSelected = ONBOARDING_SCHEDULE_OPTIONS.some(
       option => option.id === updatePrefs.schedule
     );
@@ -236,9 +258,10 @@ export default function OnboardingModal() {
       setScheduleError('Choose a check schedule before continuing.');
       return;
     }
+    if (step === 7 && target > 7 && !(await applyAutostartPreference())) return;
     setScheduleError(null);
     setStep(target);
-  }, [updatePrefs.schedule]);
+  }, [step, updatePrefs.schedule, applyAutostartPreference]);
 
   // Keyboard: Escape skips, arrow keys move between steps.
   useEffect(() => {
@@ -841,7 +864,10 @@ export default function OnboardingModal() {
               {step === STEPS.length - 1 ? (
                 <button
                   type="button"
-                  onClick={() => void completeOnboarding()}
+                  onClick={async () => {
+                    if (!(await applyAutostartPreference())) return;
+                    await completeOnboarding();
+                  }}
                   className="h-8 px-5 rounded-full text-xs font-semibold bg-accent text-canvas hover:opacity-90 transition-all flex items-center gap-1.5"
                 >
                   <Check size={13} />

@@ -322,7 +322,7 @@ async fn call_llm(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> 
     match provider.as_str() {
         "gemini" => {
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             );
             let combined_prompt = format!("{system_prompt}\n\n{user_prompt}");
             let mut body = json!({
@@ -336,13 +336,17 @@ async fn call_llm(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> 
             let resp = client
                 .post(&url)
                 .header("Content-Type", "application/json")
+                .header("x-goog-api-key", api_key)
                 .body(body.to_string())
                 .send()
                 .await
-                .map_err(|e| format!("Gemini request failed: {e}"))?;
+                .map_err(|e| format!("Gemini request failed: {}", e.without_url()))?;
 
             let status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("Failed to read response: {e}"))?;
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read response: {}", e.without_url()))?;
             if !status.is_success() {
                 return Err(format!("Gemini API error ({status}): {}", truncate_err(&text)));
             }
@@ -374,10 +378,13 @@ async fn call_llm(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> 
                 .body(body.to_string())
                 .send()
                 .await
-                .map_err(|e| format!("Anthropic request failed: {e}"))?;
+                .map_err(|e| format!("Anthropic request failed: {}", e.without_url()))?;
 
             let status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("Failed to read response: {e}"))?;
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read response: {}", e.without_url()))?;
             if !status.is_success() {
                 return Err(format!("Anthropic API error ({status}): {}", truncate_err(&text)));
             }
@@ -428,10 +435,13 @@ async fn call_llm(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> 
             let resp = req
                 .send()
                 .await
-                .map_err(|e| format!("{provider} request failed: {e}"))?;
+                .map_err(|e| format!("{provider} request failed: {}", e.without_url()))?;
 
             let status = resp.status();
-            let text = resp.text().await.map_err(|e| format!("Failed to read response: {e}"))?;
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| format!("Failed to read response: {}", e.without_url()))?;
             if !status.is_success() {
                 return Err(format!("{provider} API error ({status}): {}", truncate_err(&text)));
             }
@@ -449,8 +459,8 @@ async fn call_llm(config: &AiConfig, system_prompt: &str, user_prompt: &str) -> 
 
 fn truncate_err(s: &str) -> String {
     let trimmed = s.trim();
-    if trimmed.len() > 220 {
-        format!("{}...", &trimmed[..220])
+    if trimmed.chars().count() > 220 {
+        format!("{}...", trimmed.chars().take(220).collect::<String>())
     } else {
         trimmed.to_string()
     }
