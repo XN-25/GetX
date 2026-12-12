@@ -270,29 +270,6 @@ function renderCustomBrandSvg(appId: string, dim: number): { bg: string; svg: Re
           </svg>
         ),
       };
-    case 'metrolist':
-      // Metrolist mark: white angular music note on black
-      // (MetrolistGroup/Metrolist launcher icon).
-      return {
-        bg: '#0A0A0A',
-        svg: (
-          <svg width={dim} height={dim} viewBox="0 0 24 24" fill="none">
-            <path
-              d="M11.3 13.9L12.4 4.6l5.9 5.6"
-              stroke="#fff"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M6.1 13.9l2.6-2.6 2.6 2.6-2.6 2.6z"
-              stroke="#fff"
-              strokeWidth="2.1"
-              strokeLinejoin="miter"
-            />
-          </svg>
-        ),
-      };
     case 'microsoft.visualstudiocode':
       // Authentic VS Code ribbon (the simple-icons path Microsoft retired
       // upstream) in the official blue, on white like the app-list icon.

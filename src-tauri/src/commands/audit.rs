@@ -4,7 +4,10 @@ use crate::commands::winget::scan_installed_apps;
 use crate::state::{no_window_tokio_cmd, portable_app_dir};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use winreg::enums::*;
 use winreg::RegKey;
@@ -310,14 +313,35 @@ fn audit_state_path() -> Result<PathBuf, String> {
         .join("audit_state.json"))
 }
 
-fn load_state_file() -> AuditStateFile {
-    let Ok(path) = audit_state_path() else {
-        return AuditStateFile::default();
+static AUDIT_STATE_LOCK: Mutex<()> = Mutex::new(());
+
+fn audit_state_lock() -> Result<MutexGuard<'static, ()>, String> {
+    AUDIT_STATE_LOCK
+        .lock()
+        .map_err(|_| "GetX state lock is unavailable".to_string())
+}
+
+fn load_state_file() -> Result<AuditStateFile, String> {
+    let path = audit_state_path()?;
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AuditStateFile::default()),
+        Err(e) => return Err(format!("Failed to read audit_state.json: {e}")),
     };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return AuditStateFile::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+    serde_json::from_str(&raw).map_err(|e| format!("Failed to parse audit_state.json: {e}"))
+}
+
+fn with_state_file<T>(
+    write: bool,
+    operation: impl FnOnce(&mut AuditStateFile) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = audit_state_lock()?;
+    let mut state = load_state_file()?;
+    let result = operation(&mut state)?;
+    if write {
+        save_state_file(&state)?;
+    }
+    Ok(result)
 }
 
 fn save_state_file(state: &AuditStateFile) -> Result<(), String> {
@@ -326,16 +350,67 @@ fn save_state_file(state: &AuditStateFile) -> Result<(), String> {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create GetX state dir: {e}"))?;
     }
+    let temp_path = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| format!("Failed to serialize audit_state.json: {e}"))?;
-    std::fs::write(&path, json).map_err(|e| format!("Failed to write audit_state.json: {e}"))
+    let mut temp_file = OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&temp_path)
+        .map_err(|e| format!("Failed to create audit_state.json.tmp: {e}"))?;
+    temp_file
+        .write_all(json.as_bytes())
+        .and_then(|()| temp_file.sync_all())
+        .map_err(|e| format!("Failed to write audit_state.json.tmp: {e}"))?;
+    drop(temp_file);
+
+    replace_state_file(&temp_path, &path)
+        .map_err(|e| format!("Failed to replace audit_state.json: {e}"))
+}
+
+#[cfg(windows)]
+fn replace_state_file(temp_path: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "Kernel32")]
+    extern "system" {
+        #[link_name = "MoveFileExW"]
+        fn move_file_ex_w(existing_file: *const u16, new_file: *const u16, flags: u32) -> i32;
+    }
+
+    let from: Vec<u16> = temp_path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    // The temporary file has been synced and closed before this replace call.
+    if unsafe {
+        move_file_ex_w(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_state_file(temp_path: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::rename(temp_path, path)
 }
 
 pub fn should_minimize_to_tray() -> bool {
-    let state = load_state_file();
     // The toggle alone decides: enabled hides to tray (background reminders
     // keep running), disabled exits the app fully.
-    state.settings.minimize_to_tray
+    with_state_file(false, |state| Ok(state.settings.minimize_to_tray))
+        .unwrap_or_else(|err| {
+            eprintln!("Could not read GetX tray setting: {err}");
+            ReminderSettings::default().minimize_to_tray
+        })
 }
 
 /// Marker file for background self-update relaunches: while it exists at
@@ -380,50 +455,50 @@ pub fn consume_silent_relaunch_flag() -> bool {
 
 #[tauri::command]
 pub async fn get_reminder_settings() -> Result<ReminderSettings, String> {
-    Ok(load_state_file().settings)
+    with_state_file(false, |state| Ok(state.settings.clone()))
 }
 
 #[tauri::command]
 pub async fn save_reminder_settings(settings: ReminderSettings) -> Result<ReminderSettings, String> {
-    let mut state = load_state_file();
-    state.settings = settings.clone();
-    save_state_file(&state)?;
-    Ok(settings)
+    with_state_file(true, |state| {
+        state.settings = settings.clone();
+        Ok(settings)
+    })
 }
 
 #[tauri::command]
 pub async fn get_ui_config() -> Result<UiConfig, String> {
-    Ok(load_state_file().ui)
+    with_state_file(false, |state| Ok(state.ui.clone()))
 }
 
 #[tauri::command]
 pub async fn save_ui_config(config: UiConfig) -> Result<UiConfig, String> {
     // Read-modify-write: only the ui section changes; reminder settings and
     // the cached safety audit are loaded and written back untouched.
-    let mut state = load_state_file();
-    state.ui = config.clone();
-    save_state_file(&state)?;
-    Ok(config)
+    with_state_file(true, |state| {
+        state.ui = config.clone();
+        Ok(config)
+    })
 }
 
 #[tauri::command]
 pub async fn get_cached_safety_audit() -> Result<Option<SafetyAuditReport>, String> {
-    Ok(load_state_file().last_audit)
+    with_state_file(false, |state| Ok(state.last_audit.clone()))
 }
 
 #[tauri::command]
 pub async fn get_update_prefs() -> Result<UpdatePrefs, String> {
-    Ok(load_state_file().updates)
+    with_state_file(false, |state| Ok(state.updates.clone()))
 }
 
 #[tauri::command]
 pub async fn save_update_prefs(prefs: UpdatePrefs) -> Result<UpdatePrefs, String> {
     // Read-modify-write: only the `updates` section changes; theme,
     // onboarding, reminder settings and the cached audit are untouched.
-    let mut state = load_state_file();
-    state.updates = prefs.clone();
-    save_state_file(&state)?;
-    Ok(prefs)
+    with_state_file(true, |state| {
+        state.updates = prefs.clone();
+        Ok(prefs)
+    })
 }
 
 #[tauri::command]
@@ -699,9 +774,12 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
         apps: entries,
     };
 
-    let mut state = load_state_file();
-    state.last_audit = Some(report.clone());
-    let _ = save_state_file(&state);
+    if let Err(err) = with_state_file(true, |state| {
+        state.last_audit = Some(report.clone());
+        Ok(())
+    }) {
+        eprintln!("Could not save safety audit state: {err}");
+    }
 
     Ok(report)
 }
@@ -874,6 +952,7 @@ async fn run_batched_ps_audit(exe_paths: &[String]) -> Result<PsBatchResult, Str
         std::time::Duration::from_secs(60),
         no_window_tokio_cmd("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .kill_on_drop(true)
             .output(),
     )
     .await

@@ -608,24 +608,6 @@ function SelfUpdateCard() {
               ? 'Restart ready in Updates'
               : 'Check for GetX updates'}
         </button>
-        {status === 'available' && (
-          <button
-            type="button"
-            onClick={() => void downloadAndInstall()}
-            className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
-          >
-            Download and install
-          </button>
-        )}
-        {status === 'ready' && (
-          <button
-            type="button"
-            onClick={() => void restartNow()}
-            className="h-8 px-4 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
-          >
-            Restart now
-          </button>
-        )}
         {status === 'downloading' && (
           <span className="text-xs font-mono text-ink/50">
             {progress !== null ? `${progress}%` : 'Preparing…'}

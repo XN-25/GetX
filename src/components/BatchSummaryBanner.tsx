@@ -58,6 +58,7 @@ export default function BatchSummaryBanner() {
 
         <button
           onClick={dismissBatchSummary}
+          disabled={running}
           title="Dismiss"
           aria-label="Dismiss batch summary"
           className="h-6 w-6 rounded-full inline-flex items-center justify-center text-ink/40 hover:text-ink hover:bg-overlay/[0.08] flex-shrink-0 transition-colors"

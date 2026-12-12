@@ -500,6 +500,8 @@ export default function DashboardView() {
                 {(showAllAttention ? attentionApps : attentionApps.slice(0, 5)).map(entry => {
                   const isConfirming = confirmId === entry.appId;
                   const isBusy = busyId === entry.appId;
+                  const canUninstall =
+                    !entry.appId.toLowerCase().startsWith('local:') && Boolean(entry.wingetId);
                   const publisher =
                     catalogById.get(entry.appId)?.publisher ?? entry.wingetId ?? '—';
 
@@ -543,7 +545,7 @@ export default function DashboardView() {
                         </div>
                       </div>
 
-                      {isConfirming ? (
+                      {canUninstall && (isConfirming ? (
                         <div className="flex items-center gap-1.5 flex-shrink-0">
                           <button
                             onClick={() =>
@@ -574,7 +576,7 @@ export default function DashboardView() {
                           <Trash2 size={12} />
                           {isBusy ? 'Removing…' : 'Uninstall'}
                         </button>
-                      )}
+                      ))}
                     </div>
                   );
                 })}

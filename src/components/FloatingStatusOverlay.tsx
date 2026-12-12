@@ -146,7 +146,20 @@ export default function FloatingStatusOverlay() {
                       if (toast.retryKind === 'winget_package') {
                         startWingetInstall(toast.appId!, toast.wingetName ?? toast.appId!, toast.wingetSource);
                       } else if (toast.retryKind === 'upgrade') {
-                        upgradeApp(toast.appId!);
+                        const state = useInstallStore.getState();
+                        const installed = state.installedApps[toast.appId!];
+                        const app = state.mergedCatalog.find(item => item.id === toast.appId!);
+                        const metadata = state.wingetMeta[toast.appId!];
+                        const wingetId =
+                          state.updates[toast.appId!]?.id ??
+                          installed?.id ??
+                          app?.wingetId ??
+                          metadata?.wingetId;
+                        upgradeApp(
+                          toast.appId!,
+                          wingetId,
+                          toast.appName ?? installed?.name ?? app?.name ?? metadata?.name
+                        );
                       } else {
                         startInstall(toast.appId!);
                       }

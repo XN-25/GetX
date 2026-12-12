@@ -123,6 +123,7 @@ async fn find_packaged_app_aumid(name: &str) -> Option<String> {
         std::time::Duration::from_secs(15),
         no_window_tokio_cmd("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -238,6 +239,7 @@ pub async fn get_installed_app_icon(
         std::time::Duration::from_secs(30),
         no_window_tokio_cmd("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -280,6 +282,7 @@ async fn resolve_lnk_target(lnk_path: &Path) -> Option<PathBuf> {
         std::time::Duration::from_secs(15),
         no_window_tokio_cmd("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .kill_on_drop(true)
             .output(),
     )
     .await

@@ -1549,25 +1549,31 @@ export const useInstallStore = create<InstallState>((set, get) => {
         pending.push(item.appId);
       }
 
-      set({
-        batchSummary: {
-          kind: 'uninstall',
-          auto: false,
-          running: true,
-          total: items.length,
-          completed: 0,
-          pending,
-          names,
-          currentName: names[pending[0]] ?? null,
-          succeeded: [],
-          failed: [],
-          skipped: [],
-        },
-      });
+      const initialSummary: BatchSummary = {
+        kind: 'uninstall',
+        auto: false,
+        running: true,
+        total: items.length,
+        completed: 0,
+        pending,
+        names,
+        currentName: names[pending[0]] ?? null,
+        succeeded: [],
+        failed: [],
+        skipped: [],
+      };
+      set({ batchSummary: initialSummary });
 
-      let summary = get().batchSummary!;
+      let summary = get().batchSummary ?? initialSummary;
+      if (!get().batchSummary) {
+        console.warn('Batch uninstall summary disappeared before processing started; continuing safely.');
+      }
       for (const appId of pending) {
-        summary = { ...get().batchSummary!, currentName: names[appId] ?? null };
+        const currentSummary = get().batchSummary;
+        if (!currentSummary) {
+          console.warn('Batch uninstall summary was cleared during the batch; continuing safely.');
+        }
+        summary = { ...(currentSummary ?? summary), currentName: names[appId] ?? null };
         set({ batchSummary: summary });
 
         try {
@@ -1590,10 +1596,10 @@ export const useInstallStore = create<InstallState>((set, get) => {
               messages: { ...s.messages, [appId]: '' },
             };
           });
-          summary = applyBatchOutcome(get().batchSummary!, appId, 'succeeded');
+          summary = applyBatchOutcome(get().batchSummary ?? summary, appId, 'succeeded');
         } catch (err) {
           const msg = typeof err === 'string' ? err : String(err);
-          summary = applyBatchOutcome(get().batchSummary!, appId, 'failed', msg);
+          summary = applyBatchOutcome(get().batchSummary ?? summary, appId, 'failed', msg);
         }
         // A failure must not stop the remaining uninstalls.
         set({ batchSummary: summary });
@@ -1773,6 +1779,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
           progress: { ...s.progress, [appId]: 0 },
           messages: { ...s.messages, [appId]: '' },
         }));
+        noteBatchJobOutcome(appId, 'skipped');
         return;
       }
 

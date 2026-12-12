@@ -50,9 +50,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_catalog_parses_all_16_apps() {
+    fn embedded_catalog_parses_all_15_apps() {
         let apps = all_apps();
-        assert_eq!(apps.len(), 16);
+        assert_eq!(apps.len(), 15);
         assert_eq!(
             find_app("everything").unwrap().install_method,
             InstallMethod::PortableZip
@@ -64,10 +64,6 @@ mod tests {
         assert_eq!(
             find_app("googlechrome").unwrap().winget_id.as_deref(),
             Some("Google.Chrome")
-        );
-        assert_eq!(
-            find_app("metrolist").unwrap().winget_id.as_deref(),
-            Some("MetrolistGroup.Metrolist")
         );
     }
 }

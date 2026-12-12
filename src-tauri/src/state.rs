@@ -137,6 +137,7 @@ pub async fn timed_output(
     timeout_secs: u64,
     label: &str,
 ) -> Result<std::process::Output, String> {
+    cmd.kill_on_drop(true);
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.output()).await {
         Ok(res) => res.map_err(|e| format!("Failed to run {label}: {e}")),
         Err(_) => Err(format!(

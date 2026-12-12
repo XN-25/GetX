@@ -704,6 +704,7 @@ async fn read_appx_packages() -> Result<Vec<AppxPackageEntry>, String> {
         std::time::Duration::from_secs(20),
         no_window_tokio_cmd("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -1257,6 +1258,7 @@ async fn run_winget_install_or_upgrade(
         .args(&install_args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to spawn winget {subcmd}: {e}"))?;
 
@@ -1265,7 +1267,13 @@ async fn run_winget_install_or_upgrade(
     }
 
     let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
+    let stderr_task = child.stderr.take().map(|mut err_stream| {
+        tokio::spawn(async move {
+            let mut err_buf = Vec::new();
+            let result = err_stream.read_to_end(&mut err_buf).await;
+            (err_buf, result)
+        })
+    });
     let mut buf = [0u8; 1024];
     let mut pending = String::new();
     let mut recent_lines: Vec<String> = Vec::new();
@@ -1346,8 +1354,10 @@ async fn run_winget_install_or_upgrade(
         Ok(())
     } else {
         let mut err_buf = Vec::new();
-        if let Some(mut err_stream) = stderr.take() {
-            let _ = err_stream.read_to_end(&mut err_buf).await;
+        if let Some(task) = stderr_task {
+            if let Ok((bytes, Ok(_))) = task.await {
+                err_buf = bytes;
+            }
         }
         let err_text = String::from_utf8_lossy(&err_buf).trim().to_string();
         let stdout_tail = recent_lines.join(" ");
