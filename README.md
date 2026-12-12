@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./docs/assets/icon.png" alt="GetX icon" width="84" height="84" />
+  <img src="./docs/assets/logo.png" alt="GetX logo" width="84" height="84" />
   <h1>GetX</h1>
   <p><strong>Set up, trust, and maintain your Windows PC in minutes.</strong></p>
   <p>A fast, lightweight Windows app store and maintenance assistant built with Tauri v2, Rust, and React — powered by WinGet.</p>
@@ -151,4 +151,4 @@ Supports **Google Gemini** (with optional Web Search Grounding), **OpenAI**, **A
 git clone https://github.com/XN-25/GetX.git
 cd GetX
 npm.cmd install
-npm.cmd run tauri dev
+npm.cmd run tauri build
