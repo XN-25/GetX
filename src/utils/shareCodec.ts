@@ -21,9 +21,34 @@ export interface CustomPack {
 }
 
 const SAFE_WINGET_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const WINDOWS_PACKAGE_FAMILY_ID = /^[A-Za-z0-9.-]+_[A-Za-z0-9]{13}$/i;
+
+export function isValidWingetId(id: string): boolean {
+  return SAFE_WINGET_ID.test(id) && !WINDOWS_PACKAGE_FAMILY_ID.test(id);
+}
+
+export function isShareableInstalledApp(app: { id: string; source: string }): boolean {
+  const source = app.source.toLowerCase();
+  const id = app.id;
+  return (
+    (source === 'winget' || source === 'msstore' || source === 'getx portable') &&
+    !id.toLowerCase().startsWith('local:') &&
+    !id.toUpperCase().startsWith('MSIX\\') &&
+    !id.toUpperCase().startsWith('ARP\\') &&
+    isValidWingetId(id)
+  );
+}
+
+export function isTransferableInstalledApp(app: { id: string; source: string }): boolean {
+  const source = app.source.toLowerCase();
+  return (
+    (source === 'winget' || source === 'msstore') &&
+    isShareableInstalledApp(app)
+  );
+}
 
 function validateWingetId(id: string): string {
-  if (!SAFE_WINGET_ID.test(id)) {
+  if (!isValidWingetId(id)) {
     throw new Error(`Invalid package ID: ${id}`);
   }
   return id;

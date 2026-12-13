@@ -217,6 +217,20 @@ fn normalize_key(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
+fn is_getx_executable(exe_path: &Path, current_exe: Option<&Path>) -> bool {
+    let Some(file_name) = exe_path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if file_name.eq_ignore_ascii_case("apphub.exe") || file_name.eq_ignore_ascii_case("getx.exe") {
+        return true;
+    }
+    current_exe.is_some_and(|current| {
+        exe_path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&current.to_string_lossy())
+    })
+}
+
 /// Last-run timestamps read from the Windows UserAssist log, which records
 /// actual user launches (ROT13-encoded paths; FILETIME at byte offset 60).
 ///
@@ -520,6 +534,7 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
 
     let mut resolved: Vec<ResolvedApp> = Vec::new();
     let mut exe_paths_for_ps: Vec<String> = Vec::new();
+    let current_exe = std::env::current_exe().ok();
 
     for item in installed {
         let catalog_entry = all_apps().iter().find(|a| a.id == item.app_id);
@@ -579,6 +594,14 @@ pub async fn run_safety_audit() -> Result<SafetyAuditReport, String> {
                     }
                 }
             }
+        }
+
+        if item.name.eq_ignore_ascii_case("GetX")
+            || exe_path
+                .as_deref()
+                .is_some_and(|path| is_getx_executable(path, current_exe.as_deref()))
+        {
+            continue;
         }
 
         if let Some(ref ep) = exe_path {

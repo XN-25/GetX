@@ -44,6 +44,9 @@ async function notifyInstallFailureInBackground(name: string, message: string): 
 const catalogMap = new Map<string, CatalogApp>(
   (catalogData as CatalogApp[]).map(app => [app.id, app])
 );
+const OPEN_APP_DEBOUNCE_MS = 1500;
+const openingApps = new Set<string>();
+const lastOpenAttemptAt = new Map<string, number>();
 
 /** The bundled, curated catalog — the offline fallback. */
 export const CURATED_CATALOG: CatalogApp[] = catalogData as CatalogApp[];
@@ -553,6 +556,44 @@ interface InstallState {
   resetInstall: (appId: string) => void;
 }
 
+function reconcileInstalledCatalogPhases(
+  state: Pick<InstallState, 'installedApps' | 'phases'>,
+  catalog: CatalogApp[]
+): Record<string, InstallPhase> {
+  const installedIds = new Set<string>();
+  const installedWingetIds = new Set<string>();
+  for (const installed of Object.values(state.installedApps)) {
+    installedIds.add(installed.appId.toLowerCase());
+    if (installed.catalogId) installedIds.add(installed.catalogId.toLowerCase());
+    if (installed.id && !installed.id.toLowerCase().startsWith('local:')) {
+      installedWingetIds.add(installed.id.toLowerCase());
+    }
+  }
+
+  const phases = { ...state.phases };
+  for (const app of catalog) {
+    if (
+      installedIds.has(app.id.toLowerCase()) ||
+      Boolean(app.wingetId && installedWingetIds.has(app.wingetId.toLowerCase()))
+    ) {
+      phases[app.id] = 'done';
+    }
+  }
+  return phases;
+}
+
+function mergedCatalogPatch(
+  state: Pick<InstallState, 'installedApps' | 'phases'>,
+  defaultCatalog: CatalogApp[],
+  customCatalog: CatalogApp[]
+): Pick<InstallState, 'mergedCatalog' | 'phases'> {
+  const mergedCatalog = mergeCatalogs(BUILTIN_CATALOG, [...defaultCatalog, ...customCatalog]);
+  return {
+    mergedCatalog,
+    phases: reconcileInstalledCatalogPhases(state, mergedCatalog),
+  };
+}
+
 let unlistenProgress: UnlistenFn | null = null;
 
 function mapStageToPhase(stage: string): InstallPhase {
@@ -931,7 +972,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
         set(s => ({
           customCatalog: [],
           customCatalogLastRefreshed: null,
-          mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog]),
+          ...mergedCatalogPatch(s, s.defaultCatalog, []),
         }));
         return;
       }
@@ -946,7 +987,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
         // Unmerge the default source but keep its cache for re-enabling.
         set(s => ({
           defaultCatalog: [],
-          mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.customCatalog]),
+          ...mergedCatalogPatch(s, [], s.customCatalog),
         }));
         return;
       }
@@ -973,12 +1014,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
             ? (s: InstallState) => ({
                 defaultCatalog: apps,
                 defaultCatalogLastRefreshed: fetchedAt,
-                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...apps, ...s.customCatalog]),
+                ...mergedCatalogPatch(s, apps, s.customCatalog),
               })
             : (s: InstallState) => ({
                 customCatalog: apps,
                 customCatalogLastRefreshed: fetchedAt,
-                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog, ...apps]),
+                ...mergedCatalogPatch(s, s.defaultCatalog, apps),
               })
         );
         return true;
@@ -1015,12 +1056,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
             ? (s: InstallState) => ({
                 defaultCatalog: apps,
                 defaultCatalogLastRefreshed: cache.fetchedAt,
-                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...apps, ...s.customCatalog]),
+                ...mergedCatalogPatch(s, apps, s.customCatalog),
               })
             : (s: InstallState) => ({
                 customCatalog: apps,
                 customCatalogLastRefreshed: cache.fetchedAt,
-                mergedCatalog: mergeCatalogs(BUILTIN_CATALOG, [...s.defaultCatalog, ...apps]),
+                ...mergedCatalogPatch(s, s.defaultCatalog, apps),
               })
         );
       } catch (err) {
@@ -1794,6 +1835,16 @@ export const useInstallStore = create<InstallState>((set, get) => {
     },
 
     openApp: async (appId: string, wingetId?: string, name?: string) => {
+      const now = Date.now();
+      const lastOpenAt = lastOpenAttemptAt.get(appId) ?? 0;
+      if (openingApps.has(appId) || now - lastOpenAt < OPEN_APP_DEBOUNCE_MS) return;
+      openingApps.add(appId);
+      lastOpenAttemptAt.set(appId, now);
+      if (lastOpenAttemptAt.size > 256) {
+        for (const [id, openedAt] of lastOpenAttemptAt) {
+          if (now - openedAt >= OPEN_APP_DEBOUNCE_MS) lastOpenAttemptAt.delete(id);
+        }
+      }
       const catalogApp =
         catalogMap.get(appId) ??
         get().mergedCatalog.find(a => a.id === appId) ??
@@ -1813,6 +1864,8 @@ export const useInstallStore = create<InstallState>((set, get) => {
           type: 'error',
           appName,
         });
+      } finally {
+        openingApps.delete(appId);
       }
     },
 

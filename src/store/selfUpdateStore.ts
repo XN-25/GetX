@@ -4,6 +4,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { create } from 'zustand';
+import { useInstallStore } from './installStore';
+
+export const OFFLINE_UPDATE_ERROR = 'Cannot check for updates: No internet connection';
+
+function isNetworkUnavailable(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /failed to fetch|network|offline|internet|connection|dns|timed out|request failed|error sending request|failed to connect|could not resolve|name resolution|no route to host/i.test(message);
+}
 
 /** Sends an OS notification; permission and platform failures are non-fatal. */
 async function notifySelfUpdate(title: string, body: string): Promise<void> {
@@ -122,13 +131,17 @@ export const useSelfUpdateStore = create<SelfUpdateStore>((set, get) => ({
       }
     } catch (err) {
       const msg = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+      const friendlyError = !silent && isNetworkUnavailable(err) ? OFFLINE_UPDATE_ERROR : msg;
       // Offline / GitHub unreachable / bad manifest: keep the app fully usable.
       // A silent failure preserves any update object already in hand.
       set({
         status: silent ? get().status : 'error',
-        error: msg,
+        error: friendlyError,
         _update: silent ? get()._update : null,
       });
+      if (!silent && friendlyError === OFFLINE_UPDATE_ERROR) {
+        useInstallStore.getState().pushToast({ message: OFFLINE_UPDATE_ERROR, type: 'error' });
+      }
       if (await isWindowBackgrounded()) {
         void notifySelfUpdate('GetX update check failed', msg);
       }

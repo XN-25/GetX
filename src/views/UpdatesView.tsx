@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, RefreshCw, Sparkles, Zap } from 'lucide-react';
 import { UPDATE_MODE_LABELS, resolveUpdateMode, useInstallStore } from '../store/installStore';
-import { useSelfUpdateStore } from '../store/selfUpdateStore';
+import { OFFLINE_UPDATE_ERROR, useSelfUpdateStore } from '../store/selfUpdateStore';
 import type { UpdateMode } from '../types/catalog';
 import AppIcon from '../components/AppIcon';
 import BatchSummaryBanner from '../components/BatchSummaryBanner';
@@ -407,7 +407,9 @@ function SelfUpdateBanner() {
             strokeWidth={1.75}
           />
           <div className="flex-1 min-w-0">
-            <div className="text-sm font-semibold text-ink">GetX update failed</div>
+            <div className="text-sm font-semibold text-ink">
+              {error === OFFLINE_UPDATE_ERROR ? 'Cannot check for updates' : 'GetX update failed'}
+            </div>
             <p className="text-xs text-ink/60 mt-1 leading-relaxed break-words">
               {error ?? 'Unknown error.'}
             </p>
@@ -425,7 +427,7 @@ function SelfUpdateBanner() {
               onClick={() => {
                 const s = useSelfUpdateStore.getState();
                 if (s._update) void s.downloadAndInstall();
-                else void s.check({});
+                else void s.check({ silent: false });
               }}
               className="h-7 px-3.5 rounded-full text-xs font-semibold bg-accent text-ink hover:bg-blue-500 active:scale-95 transition-all"
             >

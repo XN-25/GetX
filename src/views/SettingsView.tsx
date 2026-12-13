@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Bell, CloudDownload, Power, RefreshCw, Settings as SettingsIcon, Zap } from 'lucide-react';
 import { enable, disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import { useInstallStore } from '../store/installStore';
-import { useSelfUpdateStore } from '../store/selfUpdateStore';
+import { OFFLINE_UPDATE_ERROR, useSelfUpdateStore } from '../store/selfUpdateStore';
 import type {
   ReminderSettings,
   SafetyReminderFrequency,
@@ -573,7 +573,7 @@ function SelfUpdateCard() {
         message: `GetX ${s.version} is available — see the Updates tab.`,
         type: 'info',
       });
-    } else if (s.status === 'error') {
+    } else if (s.status === 'error' && s.error !== OFFLINE_UPDATE_ERROR) {
       pushToast({ message: `Update check failed: ${s.error ?? 'unknown error'}`, type: 'error' });
     }
   }

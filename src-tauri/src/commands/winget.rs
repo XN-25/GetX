@@ -1129,6 +1129,19 @@ async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> R
         return Ok(());
     }
 
+    let output_text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let is_store_or_msix_id = (winget_id.len() == 12
+        && !winget_id.contains('.')
+        && winget_id.chars().all(|c| c.is_ascii_alphanumeric()))
+        || winget_id.contains('_');
+    if is_store_or_msix_id && output_text.to_lowercase().contains("successfully uninstalled") {
+        return Ok(());
+    }
+
     // Admin-required failure: retry the exact command elevated so the native
     // UAC prompt appears instead of failing outright.
     {

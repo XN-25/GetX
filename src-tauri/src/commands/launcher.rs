@@ -62,14 +62,20 @@ pub async fn open_app(
     }
 
     // 3.5. Store "app execution aliases": plain stub .exe files in
-    //      %LOCALAPPDATA%\Microsoft\WindowsApps that launch packaged apps.
+    //      %LOCALAPPDATA%\Microsoft[^A-Za-z0-9_]indowsApps that launch packaged apps.
     if let Some(alias) = find_windowsapps_alias(&resolved_launch_exe) {
         return spawn_detached(&alias);
     }
 
     // 4. Packaged apps (MS Store / MSIX): they have no plain .exe on disk —
     //    launch through the shell Apps Folder using the app's AUMID.
-    if let Some(aumid) = find_packaged_app_aumid(&resolved_name).await {
+    if let Some(aumid) = find_packaged_app_aumid(
+        &resolved_name,
+        winget_id.as_deref(),
+        Some(app_id.as_str()),
+    )
+    .await
+    {
         no_window_std_cmd("explorer")
             .arg(format!("shell:appsFolder\\{aumid}"))
             .spawn()
@@ -91,7 +97,7 @@ fn is_bare_filename(value: &str) -> bool {
 }
 
 /// Store app execution aliases live as stub executables in
-/// `%LOCALAPPDATA%\Microsoft\WindowsApps` and launch the packaged app when run.
+/// `%LOCALAPPDATA%\Microsoft[^A-Za-z0-9_]indowsApps` and launch the packaged app when run.
 fn find_windowsapps_alias(exe_name: &str) -> Option<PathBuf> {
     if !exe_name.to_ascii_lowercase().ends_with(".exe") {
         return None;
@@ -111,12 +117,79 @@ fn find_windowsapps_alias(exe_name: &str) -> Option<PathBuf> {
 /// Looks up the Apps-Folder AUMID of a packaged (MS Store / UWP) app by name
 /// via `Get-StartApps`, so it can be launched with `shell:appsFolder\<AUMID>`
 /// even though it has no on-disk executable.
-async fn find_packaged_app_aumid(name: &str) -> Option<String> {
-    let escaped = name.replace('\'', "''");
+async fn find_packaged_app_aumid(
+    name: &str,
+    winget_id: Option<&str>,
+    app_id: Option<&str>,
+) -> Option<String> {
+    let escaped_name = name.replace(char::from(39), "''");
+    let mut package_prefixes = Vec::new();
+    let mut tokens = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    for identifier in winget_id.into_iter().chain(app_id) {
+        if identifier.contains('.') {
+            let prefix = identifier.split('_').next().unwrap_or(identifier);
+            if !prefix.is_empty() {
+                package_prefixes.push(prefix.to_string());
+            }
+        }
+        tokens.extend(
+            identifier
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|token| !token.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let mut seen_prefixes = std::collections::HashSet::new();
+    package_prefixes.retain(|prefix| seen_prefixes.insert(prefix.to_lowercase()));
+    let escaped_prefixes = package_prefixes
+        .iter()
+        .map(|prefix| format!("'{}'", prefix.replace(char::from(39), "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut seen_tokens = std::collections::HashSet::new();
+    tokens.retain(|token| seen_tokens.insert(token.to_lowercase()));
+    let escaped_tokens = tokens
+        .iter()
+        .map(|token| format!("'{}'", token.replace(char::from(39), "''")))
+        .collect::<Vec<_>>()
+        .join(",");
     let script = format!(
-        "$n='{escaped}'; $apps = Get-StartApps; \
-         $m = $apps | Where-Object {{ $_.AppID -like '*!*' -and $_.Name -ieq $n }} | Select-Object -First 1; \
-         if (-not $m) {{ $m = $apps | Where-Object {{ $_.AppID -like '*!*' -and $_.Name -like ('*' + $n + '*') }} | Select-Object -First 1; }} \
+        "$n='{escaped_name}'; $prefixes=@({escaped_prefixes}); $tokens=@({escaped_tokens}); \
+         $stop=@('microsoft','windows','app','apps','desktop','for','the','pro','free','inc','corp'); \
+         $apps = @(Get-StartApps | Where-Object {{ $_.AppID -like '*!*' }}); \
+         $m = $apps | Where-Object {{ $_.Name -ieq $n }} | Select-Object -First 1; \
+         if (-not $m -and $prefixes.Count -gt 0) {{ \
+           $m = $apps | Where-Object {{ \
+             $package = ([string]$_.AppID -split '!')[0] -split '_'; $base = $package[0]; \
+             $prefixes -contains $base \
+           }} | Sort-Object {{ ([string]$_.Name).Length }} | Select-Object -First 1; \
+         }} \
+         $stripVendor = {{ param([string]$value) $value -replace '^(?i:microsoft|google|adobe)[ ]+', '' }}; \
+         $targetName = (& $stripVendor $n).Trim(); \
+         if (-not $m -and $targetName) {{ \
+           $m = $apps | Where-Object {{ \
+             $candidateName = (& $stripVendor ([string]$_.Name)).Trim(); \
+             $candidateName -ieq $targetName -or $candidateName -match ('(?i)(^|[^A-Za-z0-9_])' + [regex]::Escape($targetName) + '($|[^A-Za-z0-9_])') \
+           }} | Sort-Object {{ [Math]::Abs((& $stripVendor ([string]$_.Name)).Trim().Length - $targetName.Length) }} | Select-Object -First 1; \
+         }} \
+         if (-not $m) {{ \
+           $ranked = foreach ($candidate in $apps) {{ \
+             $candidateName = (& $stripVendor ([string]$candidate.Name)).Trim(); \
+             $candidateText = [string]$candidate.Name + ' ' + [string]$candidate.AppID; $score = 0; \
+             foreach ($token in $tokens) {{ \
+               if ($token.Length -gt 0 -and $stop -notcontains $token.ToLowerInvariant() -and \
+                   $candidateText -match ('(?i)(^|[^A-Za-z0-9_])' + [regex]::Escape($token) + '($|[^A-Za-z0-9_])')) {{ $score++ }} \
+             }} \
+             if ($score -gt 0) {{ [pscustomobject]@{{ App=$candidate; Score=$score; \
+               Distance=[Math]::Abs($candidateName.Length - $targetName.Length); Length=$candidateName.Length }} }} \
+           }}; \
+           $best = $ranked | Sort-Object -Property @{{Expression='Score';Descending=$true}}, @{{Expression='Distance';Descending=$false}}, @{{Expression='Length';Descending=$false}} | Select-Object -First 1; \
+           if ($best) {{ $m = $best.App }} \
+         }} \
          if ($m) {{ $m.AppID }}"
     );
     let output = tokio::time::timeout(
@@ -219,7 +292,7 @@ pub async fn get_installed_app_icon(
         .await
         .map_err(|e| format!("Failed to create icons cache dir: {e}"))?;
 
-    let escape_ps = |s: &str| s.replace('\'', "''");
+    let escape_ps = |s: &str| s.replace(char::from(39), "''");
     let script = format!(
         "Add-Type -AssemblyName System.Drawing; \
          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon('{}'); \
@@ -272,7 +345,7 @@ fn icons_cache_dir() -> Result<PathBuf, String> {
 }
 
 async fn resolve_lnk_target(lnk_path: &Path) -> Option<PathBuf> {
-    let escaped = lnk_path.to_string_lossy().replace('\'', "''");
+    let escaped = lnk_path.to_string_lossy().replace(char::from(39), "''");
     let script = format!(
         "$ws = New-Object -ComObject WScript.Shell; \
          $sc = $ws.CreateShortcut('{escaped}'); \
@@ -353,8 +426,8 @@ fn spawn_detached(path: &Path) -> Result<(), String> {
 
 fn find_in_app_paths(launch_exe: &str) -> Option<PathBuf> {
     let subkey_paths = [
-        format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{launch_exe}"),
-        format!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{launch_exe}"),
+        format!(r"SOFTWARE\Microsoft[^A-Za-z0-9_]indows\CurrentVersion\App Paths\{launch_exe}"),
+        format!(r"SOFTWARE[^A-Za-z0-9_]OW6432Node\Microsoft[^A-Za-z0-9_]indows\CurrentVersion\App Paths\{launch_exe}"),
     ];
 
     for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Check, Laptop, X } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
-import type { ShareAppRef } from '../utils/shareCodec';
+import { isTransferableInstalledApp, type ShareAppRef } from '../utils/shareCodec';
 
 interface PCCloneModalProps {
   isOpen: boolean;
@@ -16,16 +16,7 @@ export default function PCCloneModal({ isOpen, onClose, onShare }: PCCloneModalP
   const allApps = useMemo(
     () =>
       Object.values(installedApps)
-        .filter(app => {
-          const appId = app.appId.toLowerCase();
-          const id = app.id.toLowerCase();
-          return (
-            !appId.startsWith('local:') &&
-            !id.startsWith('local:') &&
-            id !== 'local pc' &&
-            app.name.toLowerCase() !== 'local pc'
-          );
-        })
+        .filter(isTransferableInstalledApp)
         .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())),
     [installedApps]
   );
@@ -55,7 +46,7 @@ export default function PCCloneModal({ isOpen, onClose, onShare }: PCCloneModalP
 
   function handleContinue() {
     const refs: ShareAppRef[] = allApps
-      .filter(a => selected[a.appId])
+      .filter(a => selected[a.appId] && isTransferableInstalledApp(a))
       .map(a => ({
         id: a.id,
         name: a.name,

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { RotateCcw, X } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
@@ -59,13 +59,16 @@ export default function GetButton({ appId, size = 'md', wingetName, wingetSource
   const cancelInstall = useInstallStore(s => s.cancelInstall);
   const openApp = useInstallStore(s => s.openApp);
   const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
 
   async function handleOpen() {
-    if (opening) return;
+    if (openingRef.current) return;
+    openingRef.current = true;
     setOpening(true);
     try {
       await openApp(appId, wingetName ? appId : undefined, wingetName);
     } finally {
+      openingRef.current = false;
       setOpening(false);
     }
   }

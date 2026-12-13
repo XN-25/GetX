@@ -6,7 +6,12 @@ import catalogData from '../data/catalog.json';
 import { STARTER_PACKS } from '../data/packs';
 import { useInstallStore } from '../store/installStore';
 import type { CatalogApp, WingetSearchResult } from '../types/catalog';
-import type { CustomPack, ShareAppRef } from '../utils/shareCodec';
+import {
+  isShareableInstalledApp,
+  isValidWingetId,
+  type CustomPack,
+  type ShareAppRef,
+} from '../utils/shareCodec';
 import { getPackInstallState, isAppInstalled } from '../utils/installState';
 import AppIcon from '../components/AppIcon';
 import GetButton from '../components/GetButton';
@@ -69,16 +74,7 @@ export default function StarterPacksView() {
   const installedPool = useMemo(
     () =>
       Object.values(installedApps)
-        .filter(inst => {
-          const appId = inst.appId.toLowerCase();
-          const id = inst.id.toLowerCase();
-          return (
-            !appId.startsWith('local:') &&
-            !id.startsWith('local:') &&
-            id !== 'local pc' &&
-            inst.name.toLowerCase() !== 'local pc'
-          );
-        })
+        .filter(isShareableInstalledApp)
         .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()))
         .map(inst => ({
           key: inst.appId,
@@ -153,7 +149,7 @@ export default function StarterPacksView() {
   }
 
   function handleCreateCustomPack() {
-    const refs = Object.values(pickedApps);
+    const refs = Object.values(pickedApps).filter(ref => isValidWingetId(ref.id));
     if (refs.length === 0) return;
 
     const nextPack: CustomPack = {
