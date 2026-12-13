@@ -1078,8 +1078,12 @@ pub async fn uninstall_app(
     app_id: String,
     winget_id: Option<String>,
     name: Option<String>,
+    source: Option<String>,
 ) -> Result<(), String> {
-    if let Ok(catalog_app) = find_app(&app_id) {
+    let catalog_app = find_app(&app_id)
+        .ok()
+        .or_else(|| name.as_deref().and_then(find_catalog_by_name));
+    if let Some(catalog_app) = catalog_app {
         // Check if installed as portable first
         if let Ok(dir) = portable_app_dir(&catalog_app.id) {
             if dir.exists() {
@@ -1091,19 +1095,146 @@ pub async fn uninstall_app(
             return uninstall_portable(&catalog_app.id, &catalog_app.name).await;
         }
 
-        let wid = catalog_app
+        let catalog_wid = catalog_app
             .winget_id
             .as_deref()
             .ok_or_else(|| format!("Missing wingetId for app {app_id}"))?;
-
-        return run_winget_uninstall(wid, Some(&catalog_app.name)).await;
+        let installed_id = winget_id.as_deref().unwrap_or(catalog_wid);
+        let is_synthetic_id = installed_id.to_ascii_lowercase().starts_with("local:")
+            || installed_id.to_ascii_uppercase().starts_with("ARP\\");
+        let wid = if is_synthetic_id { catalog_wid } else { installed_id };
+        if source.as_deref() == Some("msstore")
+            && (wid.to_ascii_uppercase().starts_with("MSIX\\")
+                || (wid.contains('_') && !wid.starts_with("local:")))
+        {
+            return remove_appx_package(wid, Some(&catalog_app.name)).await;
+        }
+        return run_winget_uninstall(wid, Some(&catalog_app.name), source.as_deref()).await;
     }
 
     let wid = winget_id.unwrap_or_else(|| app_id.clone());
-    run_winget_uninstall(&wid, name.as_deref()).await
+    let is_msix_family = wid.to_ascii_uppercase().starts_with("MSIX\\");
+    let is_package_family = wid.contains('_') && !wid.starts_with("local:");
+    if is_msix_family || (source.as_deref() == Some("msstore") && is_package_family) {
+        return remove_appx_package(&wid, name.as_deref()).await;
+    }
+    run_winget_uninstall(&wid, name.as_deref(), source.as_deref()).await
 }
 
-async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> Result<(), String> {
+async fn remove_appx_package(package_id: &str, fallback_name: Option<&str>) -> Result<(), String> {
+    let msix_prefix = format!("MSIX{}", char::from(92));
+    let identity = package_id
+        .strip_prefix(&msix_prefix)
+        .or_else(|| {
+            let prefix = format!("msix{}", char::from(92));
+            package_id.strip_prefix(&prefix)
+        })
+        .unwrap_or(package_id)
+        .replace(char::from(39), "''");
+    let escaped_name = fallback_name.unwrap_or_default().replace(char::from(39), "''");
+    let script = format!(
+        "$id='{identity}'; $name='{escaped_name}'; \
+         $normalize = {{ param([string]$value) ($value -replace '[^A-Za-z0-9]', '').ToLowerInvariant() }}; \
+         $wantedName = & $normalize $name; \
+         $matches = @(Get-AppxPackage | Where-Object {{ \
+           $identityMatch = $_.PackageFamilyName -ieq $id -or $_.PackageFullName -ieq $id -or $_.Name -ieq $id; \
+           $candidateName = & $normalize ([string]$_.Name); \
+           $nameMatch = $wantedName -and ($_.Name -ieq $name -or $candidateName -eq $wantedName -or \
+             ($wantedName.Length -ge 4 -and $candidateName.EndsWith($wantedName))); \
+           $identityMatch -or $nameMatch \
+         }}); \
+         if ($matches.Count -ne 1) {{ throw 'No unique installed AppX package matched the exact identity.' }}; \
+         $matches[0] | Remove-AppxPackage -ErrorAction Stop"
+    );
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        no_window_tokio_cmd("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .map_err(|_| "AppX uninstall timed out".to_string())?
+    .map_err(|e| format!("Failed to start AppX uninstall: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Err(if stderr.is_empty() { stdout } else { stderr })
+    }
+}
+async fn run_winget_uninstall(
+    winget_id: &str,
+    fallback_name: Option<&str>,
+    source: Option<&str>,
+) -> Result<(), String> {
+    async fn verify_uninstall_removed(winget_id: &str, uninstall_output: &str) -> bool {
+        let lower_output = uninstall_output.to_ascii_lowercase();
+        let started = lower_output.contains("starting package uninstall")
+            || lower_output.contains("found ");
+        if !started || lower_output.contains("no installed package found") {
+            return false;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let mut list_cmd = winget_tokio_cmd();
+        list_cmd.args([
+            "list",
+            "--id",
+            winget_id,
+            "--exact",
+            "--accept-source-agreements",
+        ]);
+        let Ok(list_output) = timed_output(&mut list_cmd, 15, "winget uninstall verification").await
+        else {
+            return false;
+        };
+
+        let list_text = format!(
+            "{} {}",
+            String::from_utf8_lossy(&list_output.stdout),
+            String::from_utf8_lossy(&list_output.stderr)
+        );
+        let lower_list = list_text.to_ascii_lowercase();
+        if lower_list.contains("no installed package found matching input criteria") {
+            return true;
+        }
+
+        // A failed list command is not proof of removal when WinGet itself or
+        // its source/network lookup failed.
+        let lookup_failed = [
+            "network",
+            "internet",
+            "connection",
+            "failed when searching source",
+            "source is not available",
+            "0x8a15000f",
+            "0x8a150006",
+            "0x8a150010",
+            "unexpected error",
+            "exception",
+            "crash",
+        ]
+        .iter()
+        .any(|marker| lower_list.contains(marker));
+        if lookup_failed {
+            return false;
+        }
+
+        let still_listed = parse_winget_table(&String::from_utf8_lossy(&list_output.stdout))
+            .iter()
+            .any(|row| row.id.eq_ignore_ascii_case(winget_id));
+        if still_listed {
+            return false;
+        }
+
+        // A successful list with no exact row, or a non-zero list that did
+        // not report a WinGet/source failure and has no exact row, confirms
+        // that the package is no longer registered.
+        true
+    }
+
     if is_truncated_field(winget_id) {
         return Err(
             "Package id was truncated by the winget table and cannot be uninstalled by id."
@@ -1120,12 +1251,26 @@ async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> R
         "--accept-source-agreements".into(),
         "--disable-interactivity".into(),
     ];
-
+    let is_success_output = |result: &std::process::Output| {
+        let text = format!(
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.status.success()
+            || result.status.code() == Some(3010)
+            || text.to_ascii_lowercase().contains("successfully uninstalled")
+    };
+    let mut scoped_args = uninstall_args.clone();
+    if let Some(source) = source.filter(|source| *source == "winget" || *source == "msstore") {
+        scoped_args.extend(["--source".into(), source.into()]);
+    }
+    let mut elevated_args = scoped_args.clone();
     let mut uninstall_cmd = winget_tokio_cmd();
-    uninstall_cmd.args(&uninstall_args);
-    let output = timed_output(&mut uninstall_cmd, 120, "winget uninstall").await?;
+    uninstall_cmd.args(&scoped_args);
+    let mut output = timed_output(&mut uninstall_cmd, 120, "winget uninstall").await?;
 
-    if output.status.success() {
+    if is_success_output(&output) {
         return Ok(());
     }
 
@@ -1134,26 +1279,87 @@ async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> R
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let is_store_or_msix_id = (winget_id.len() == 12
-        && !winget_id.contains('.')
-        && winget_id.chars().all(|c| c.is_ascii_alphanumeric()))
-        || winget_id.contains('_');
-    if is_store_or_msix_id && output_text.to_lowercase().contains("successfully uninstalled") {
+    let is_no_installed_match = |text: &str| {
+        text.to_ascii_lowercase()
+            .contains("no installed package found matching input criteria")
+    };
+    if is_no_installed_match(&output_text) && scoped_args != uninstall_args {
+        let mut unscoped_cmd = winget_tokio_cmd();
+        unscoped_cmd.args(&uninstall_args);
+        output = timed_output(&mut unscoped_cmd, 120, "winget uninstall without source").await?;
+        elevated_args.clone_from(&uninstall_args);
+        if is_success_output(&output) {
+            return Ok(());
+        }
+    }
+    let output_text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let is_no_installed_match = is_no_installed_match(&output_text);
+    let has_appx_family_suffix = winget_id
+        .rsplit_once('_')
+        .is_some_and(|(_, suffix)| suffix.len() == 13 && suffix.chars().all(|c| c.is_ascii_alphanumeric()));
+    if is_no_installed_match
+        && (source == Some("msstore")
+            || winget_id.to_ascii_uppercase().starts_with("MSIX\\")
+            || has_appx_family_suffix)
+    {
+        if remove_appx_package(winget_id, fallback_name).await.is_ok() {
+            return Ok(());
+        }
+    }
+    if is_success_output(&output) {
         return Ok(());
     }
 
-    // Admin-required failure: retry the exact command elevated so the native
-    // UAC prompt appears instead of failing outright.
+    // Admin-required/installer failures retry elevated so the native UAC
+    // prompt appears instead of returning a misleading name-based result.
     {
         let combined = format!(
             "{} {}",
             String::from_utf8_lossy(&output.stderr),
             String::from_utf8_lossy(&output.stdout)
         );
-        if is_elevation_required_failure(output.status.code(), &combined) {
-            return match run_winget_elevated(&uninstall_args).await {
+        let lower = combined.to_ascii_lowercase();
+        let is_1603 = output.status.code() == Some(1603)
+            || lower.contains("exit code: 1603")
+            || lower.contains("exit code 1603");
+        let should_elevate = is_1603
+            || lower.contains("0x80070005")
+            || lower.contains("access is denied")
+            || lower.contains("access denied")
+            || is_elevation_required_failure(output.status.code(), &combined);
+        if should_elevate {
+            return match run_winget_elevated(&elevated_args).await {
                 Ok(0) => Ok(()),
+                Ok(3010) => Ok(()),
                 Ok(1223) => Err("Administrator permission was declined".to_string()),
+                Ok(1603) => {
+                    let mut interactive_args = elevated_args.clone();
+                    interactive_args.retain(|arg| {
+                        arg != "--silent" && arg != "--disable-interactivity"
+                    });
+                    match run_winget_elevated(&interactive_args).await {
+                        Ok(0) => Ok(()),
+                        Ok(3010) => Ok(()),
+                        Ok(1223) => Err("Administrator permission was declined".to_string()),
+                        Ok(1603) => {
+                            if verify_uninstall_removed(winget_id, &output_text).await {
+                                Ok(())
+                            } else {
+                                Err("Uninstall failed (code 1603) — make sure the app is closed and retry".to_string())
+                            }
+                        }
+                        Ok(_code) if verify_uninstall_removed(winget_id, &output_text).await => Ok(()),
+                        Ok(code) => Err(format!(
+                            "winget uninstall failed even when elevated (exit code {code})"
+                        )),
+                        Err(e) => Err(e),
+                    }
+                }
+                Ok(_code) if verify_uninstall_removed(winget_id, &output_text).await => Ok(()),
                 Ok(code) => Err(format!(
                     "winget uninstall failed even when elevated (exit code {code})"
                 )),
@@ -1162,43 +1368,53 @@ async fn run_winget_uninstall(winget_id: &str, fallback_name: Option<&str>) -> R
         }
     }
 
-    if let Some(name) = fallback_name {
-        let fallback = timed_output(
-            winget_tokio_cmd().args([
-                "uninstall",
-                "--name",
-                name,
-                "--exact",
-                "--silent",
-                "--accept-source-agreements",
-                "--disable-interactivity",
-            ]),
-            120,
-            "winget uninstall fallback",
-        )
-        .await?;
+    if is_no_installed_match {
+        if let Some(name) = fallback_name {
+            let mut fallback_cmd = winget_tokio_cmd();
+            let fallback_args = vec![
+                "uninstall".to_string(),
+                "--name".to_string(),
+                name.to_string(),
+                "--exact".to_string(),
+                "--silent".to_string(),
+                "--accept-source-agreements".to_string(),
+                "--disable-interactivity".to_string(),
+            ];
+            let fallback = timed_output(
+                fallback_cmd.args(&fallback_args),
+                120,
+                "winget uninstall fallback",
+            )
+            .await?;
 
-        if fallback.status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&fallback.stderr);
-        let stdout = String::from_utf8_lossy(&fallback.stdout);
-        return Err(format!(
-            "Uninstall failed for {}: {}",
-            name,
-            if stderr.trim().is_empty() {
-                stdout.trim()
-            } else {
-                stderr.trim()
+            if is_success_output(&fallback) {
+                return Ok(());
             }
-        ));
+            let stderr = String::from_utf8_lossy(&fallback.stderr);
+            let stdout = String::from_utf8_lossy(&fallback.stdout);
+            let fallback_text = format!("{stdout} {stderr}");
+            if verify_uninstall_removed(winget_id, &fallback_text).await {
+                return Ok(());
+            }
+            return Err(format!(
+                "{}",
+                if stderr.trim().is_empty() {
+                    stdout.trim()
+                } else {
+                    stderr.trim()
+                }
+            ));
+        }
+    }
+
+    if verify_uninstall_removed(winget_id, &output_text).await {
+        return Ok(());
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     Err(format!(
-        "Uninstall failed for {}: {}",
-        winget_id,
+        "{}",
         if stderr.trim().is_empty() {
             stdout.trim()
         } else {

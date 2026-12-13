@@ -101,17 +101,22 @@ export function useAutoUpdateScanner() {
     // Notifications follow the schedule too: on-launch scans check every
     // boot, but the "N updates available" toast/notification only fires once
     // per interval (at most daily) so boots stay quiet in between.
-    const notifyInterval =
-      prefs.schedule === 'weekly'
-        ? SEVEN_DAYS_MS
-        : prefs.schedule === 'monthly'
-          ? THIRTY_DAYS_MS
-          : ONE_DAY_MS;
-    const notifyDue = now - (prefs.lastNotifyAt ?? 0) >= notifyInterval;
-
     scanningRef.current = true;
     try {
-      const scanned = await store.checkUpdates({ force: true });
+      let scanned = await store.checkUpdates({ force: true });
+      // A reminder or manual check can already own the WinGet request. Wait
+      // for that scan to publish its results instead of dropping this launch
+      // notification opportunity (onLaunch has no later tick retry).
+      if (!scanned && useInstallStore.getState().checkingUpdates) {
+        for (let waited = 0; waited < 60_000; waited += 250) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const current = useInstallStore.getState();
+          if (!current.checkingUpdates) {
+            scanned = !current.updatesError;
+            break;
+          }
+        }
+      }
       if (!scanned) return;
       const after = useInstallStore.getState();
       if (after.updatesError) {
@@ -121,6 +126,14 @@ export function useAutoUpdateScanner() {
       }
 
       const updateList = Object.values(after.updates);
+      const notificationPrefs = after.updatePrefs;
+      const notifyInterval =
+        notificationPrefs.schedule === 'weekly'
+          ? SEVEN_DAYS_MS
+          : notificationPrefs.schedule === 'monthly'
+            ? THIRTY_DAYS_MS
+            : ONE_DAY_MS;
+      const notifyDue = now - (notificationPrefs.lastNotifyAt ?? 0) >= notifyInterval;
       // Resolved mode decides what happens with each update: notify shows a
       // notification, autoUpdate installs, "never" (manual) gets nothing.
       const modeOf = (item: AppUpdateInfo) => resolveUpdateMode(after.updatePrefs, item.appId);
@@ -130,21 +143,32 @@ export function useAutoUpdateScanner() {
       const newOnes = updateList.filter(
         item =>
           modeOf(item) === 'notify' &&
-          prefs.notifiedUpdates[item.appId] !== item.availableVersion
+          notificationPrefs.notifiedUpdates[item.appId] !== item.availableVersion
       );
       if (newOnes.length > 0 && notifyDue) {
+        const notified: Record<string, string> = {};
+        for (const item of updateList) {
+          if (modeOf(item) === 'notify') notified[item.appId] = item.availableVersion;
+        }
+        // Reserve these versions before requesting permission so the reminder
+        // hook cannot race this scan and emit a duplicate notification.
+        await after.markUpdatesNotified(notified);
+        await after.recordUpdateNotify();
         const granted = await ensureNotificationPermission();
         if (granted) {
-          sendNotification({
-            title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
-            body: `${newOnes.map(i => i.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
-          });
+          try {
+            await sendNotification({
+              title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+              body: `${newOnes.map(i => i.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+            });
+          } catch {
+            // Notification delivery is best-effort.
+          }
         }
         after.pushToast({
           message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
           type: 'info',
         });
-        await after.recordUpdateNotify();
       }
 
       // 2. Mark only the updates covered by a notification as notified, and
@@ -154,8 +178,10 @@ export function useAutoUpdateScanner() {
       //    separately via autoUpdateAttempts; notifiedUpdates does not gate
       //    auto-updating. When the throttle skipped the notification, the
       //    versions stay unmarked so the due scan still surfaces them.
-      const notified: Record<string, string> = {};
-      if (newOnes.length > 0 && notifyDue) {
+      const notified: Record<string, string> = notifyDue
+        ? {}
+        : { ...notificationPrefs.notifiedUpdates };
+      if (notifyDue) {
         for (const item of updateList) {
           const mode = modeOf(item);
           if (mode === 'notify') {

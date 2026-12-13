@@ -47,6 +47,23 @@ const catalogMap = new Map<string, CatalogApp>(
 const OPEN_APP_DEBOUNCE_MS = 1500;
 const openingApps = new Set<string>();
 const lastOpenAttemptAt = new Map<string, number>();
+let pendingInstalledScanTimer: ReturnType<typeof setTimeout> | null = null;
+
+const OFFLINE_UPDATE_ERROR = 'Cannot check for updates: No internet connection';
+const OFFLINE_INSTALL_ERROR = 'No internet connection — check your Wi-Fi and try again';
+
+function isNetworkUnavailable(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /network|offline|internet|connection|dns|timed out|failed to fetch|could not resolve|no route to host|source.{0,80}(unavailable|connect|failed|error)|failed.{0,80}(source|connect|network)/i.test(message);
+}
+
+function normalizedAppName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/^(microsoft|google|adobe|openai)[\s._-]+/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
 
 /** The bundled, curated catalog — the offline fallback. */
 export const CURATED_CATALOG: CatalogApp[] = catalogData as CatalogApp[];
@@ -516,7 +533,7 @@ interface InstallState {
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
 
   scanInstalledApps: () => Promise<void>;
-  checkUpdates: (opts?: { force?: boolean }) => Promise<boolean>;
+  checkUpdates: (opts?: { force?: boolean; notify?: boolean }) => Promise<boolean>;
   loadAuditData: () => Promise<void>;
   saveReminderSettings: (settings: ReminderSettings) => Promise<void>;
   runSafetyAudit: () => Promise<SafetyAuditReport | null>;
@@ -571,10 +588,29 @@ function reconcileInstalledCatalogPhases(
   }
 
   const phases = { ...state.phases };
+  const catalogNames = new Map<string, CatalogApp[]>();
   for (const app of catalog) {
+    const key = normalizedAppName(app.name);
+    if (!key) continue;
+    const matches = catalogNames.get(key) ?? [];
+    matches.push(app);
+    catalogNames.set(key, matches);
+  }
+  const installedNames = new Set(
+    Object.values(state.installedApps)
+      .map(installed => normalizedAppName(installed.name))
+      .filter(Boolean)
+  );
+  for (const app of catalog) {
+    const appNameKey = normalizedAppName(app.name);
+    const phase = phases[app.id];
+    const isRunning = phase === 'queued' || phase === 'downloading' || phase === 'verifying' || phase === 'installing';
     if (
-      installedIds.has(app.id.toLowerCase()) ||
-      Boolean(app.wingetId && installedWingetIds.has(app.wingetId.toLowerCase()))
+      !isRunning && (
+        installedIds.has(app.id.toLowerCase()) ||
+        Boolean(app.wingetId && installedWingetIds.has(app.wingetId.toLowerCase())) ||
+        (catalogNames.get(appNameKey)?.length === 1 && installedNames.has(appNameKey))
+      )
     ) {
       phases[app.id] = 'done';
     }
@@ -616,6 +652,22 @@ function mapStageToPhase(stage: string): InstallPhase {
 }
 
 export const useInstallStore = create<InstallState>((set, get) => {
+  function scheduleInstalledScanAfterInstall() {
+    if (pendingInstalledScanTimer) clearTimeout(pendingInstalledScanTimer);
+    const runWhenIdle = (delayMs: number) => {
+      pendingInstalledScanTimer = setTimeout(() => {
+        pendingInstalledScanTimer = null;
+        const state = get();
+        if (state.activeJob || state.queue.length > 0 || state.scanningInstalled) {
+          runWhenIdle(300);
+          return;
+        }
+        void get().scanInstalledApps();
+      }, delayMs);
+    };
+    runWhenIdle(1000);
+  }
+
   function queueIdle(): boolean {
     const s = get();
     return s.activeJob === null && s.queue.length === 0 && !(s.batchSummary?.running ?? false);
@@ -766,10 +818,14 @@ export const useInstallStore = create<InstallState>((set, get) => {
       });
 
       noteBatchJobOutcome(nextJob.appId, 'succeeded');
+      scheduleInstalledScanAfterInstall();
     } catch (err) {
-      const errMsg = typeof err === 'string' ? err : String(err);
+      const rawErrMsg = typeof err === 'string' ? err : String(err);
+      const networkError = isNetworkUnavailable(err);
+      const errMsg = networkError ? OFFLINE_INSTALL_ERROR : rawErrMsg;
+      if (networkError) set({ updatesError: OFFLINE_UPDATE_ERROR });
       const wasUserCancelled =
-        errMsg === 'Installation cancelled' && get().phases[nextJob.appId] !== 'error';
+        rawErrMsg === 'Installation cancelled' && get().phases[nextJob.appId] !== 'error';
       const alreadyErroredViaEvent = get().phases[nextJob.appId] === 'error';
 
       set(s => ({
@@ -782,7 +838,11 @@ export const useInstallStore = create<InstallState>((set, get) => {
         messages: { ...s.messages, [nextJob.appId]: wasUserCancelled ? '' : errMsg },
       }));
 
-      if (!wasUserCancelled && !alreadyErroredViaEvent) {
+      if (
+        !wasUserCancelled &&
+        (!alreadyErroredViaEvent || networkError) &&
+        !(networkError && get().toasts.some(toast => toast.message === errMsg))
+      ) {
         const appName =
           nextJob.name ??
           catalogMap.get(nextJob.appId)?.name ??
@@ -1303,6 +1363,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
     },
 
     scanInstalledApps: async () => {
+      if (get().scanningInstalled) return;
       set({ scanningInstalled: true, scanError: null });
       try {
         const res = await invoke<InstalledScanResult>('scan_installed_apps');
@@ -1341,6 +1402,26 @@ export const useInstallStore = create<InstallState>((set, get) => {
           }
         }
 
+        const reconciledPhases = reconcileInstalledCatalogPhases(
+          { installedApps: map, phases: nextPhases },
+          get().mergedCatalog
+        );
+        const scannedNames = new Set(
+          Object.values(map).map(item => normalizedAppName(item.name)).filter(Boolean)
+        );
+        const catalogNameCounts = new Map<string, number>();
+        for (const app of get().mergedCatalog) {
+          const key = normalizedAppName(app.name);
+          if (key) catalogNameCounts.set(key, (catalogNameCounts.get(key) ?? 0) + 1);
+        }
+        for (const app of get().mergedCatalog) {
+          const key = normalizedAppName(app.name);
+          if (key && catalogNameCounts.get(key) === 1 && scannedNames.has(key)) {
+            catalogIds.add(app.id);
+          }
+        }
+        Object.assign(nextPhases, reconciledPhases);
+
         for (const [id, phase] of Object.entries(nextPhases)) {
           if (
             phase === 'done' &&
@@ -1374,7 +1455,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
       }
     },
 
-    checkUpdates: async (opts?: { force?: boolean }) => {
+    checkUpdates: async (opts?: { force?: boolean; notify?: boolean }) => {
       const state = get();
       if (state.checkingUpdates) return false;
 
@@ -1386,6 +1467,12 @@ export const useInstallStore = create<InstallState>((set, get) => {
         Date.now() - state.lastUpdateCheckAt < 5 * 60 * 1000;
       if (!opts?.force && fresh && !state.updatesError) return false;
 
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        set({ updatesError: OFFLINE_UPDATE_ERROR });
+        get().pushToast({ message: OFFLINE_UPDATE_ERROR, type: 'error' });
+        return false;
+      }
+
       set({ checkingUpdates: true, updatesError: null });
       try {
         const list = await invoke<AppUpdateInfo[]>('check_updates');
@@ -1394,11 +1481,49 @@ export const useInstallStore = create<InstallState>((set, get) => {
           map[item.appId] = item;
         }
         set({ updates: map, lastUpdateCheckAt: Date.now() });
+        if (opts?.notify) {
+          const prefs = get().updatePrefs;
+          const newOnes = list.filter(
+            item =>
+              resolveUpdateMode(prefs, item.appId) === 'notify' &&
+              prefs.notifiedUpdates[item.appId] !== item.availableVersion
+          );
+          if (newOnes.length > 0) {
+            const notified = { ...prefs.notifiedUpdates };
+            for (const item of list) {
+              if (resolveUpdateMode(prefs, item.appId) === 'notify') {
+                notified[item.appId] = item.availableVersion;
+              }
+            }
+            await get().markUpdatesNotified(notified);
+            await get().recordUpdateNotify();
+            get().pushToast({
+              message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
+              type: 'info',
+            });
+            try {
+              let granted = await isPermissionGranted();
+              if (!granted) granted = (await requestPermission()) === 'granted';
+              if (granted) {
+                await sendNotification({
+                  title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+                  body: `${newOnes.map(item => item.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+                });
+              }
+            } catch {
+              // Notification permission/platform failures do not affect scans.
+            }
+          }
+        }
         return true;
       } catch (err) {
-        const msg = typeof err === 'string' ? err : String(err);
+        const rawMessage = typeof err === 'string' ? err : String(err);
+        const msg = isNetworkUnavailable(err) ? OFFLINE_UPDATE_ERROR : rawMessage;
         set({ updatesError: msg });
-        get().pushToast({ message: `Update check failed: ${msg}`, type: 'error' });
+        get().pushToast({
+          message: msg === OFFLINE_UPDATE_ERROR ? msg : `Update check failed: ${msg}`,
+          type: 'error',
+        });
         return false;
       } finally {
         set({ checkingUpdates: false });
@@ -1623,6 +1748,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
             appId,
             wingetId: info?.id ?? null,
             name: names[appId],
+            source: info?.source ?? null,
           });
           set(s => {
             const nextInstalled = { ...s.installedApps };
@@ -1880,6 +2006,7 @@ export const useInstallStore = create<InstallState>((set, get) => {
           appId,
           wingetId: wingetId ?? null,
           name: appName,
+          source: get().installedApps[appId]?.source ?? null,
         });
         set(s => {
           const nextInstalled = { ...s.installedApps };

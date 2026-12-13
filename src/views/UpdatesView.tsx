@@ -89,7 +89,7 @@ export default function UpdatesView() {
 
         <div className="flex items-center gap-2.5 pt-1">
           <button
-            onClick={() => void checkUpdates({ force: true })}
+            onClick={() => void checkUpdates({ force: true, notify: true })}
             disabled={checkingUpdates}
             className="
               inline-flex items-center gap-1.5 h-8 px-4 rounded-full text-xs font-semibold
@@ -163,12 +163,14 @@ export default function UpdatesView() {
           <div className="w-12 h-12 rounded-2xl bg-warning/10 border border-warning/25 flex items-center justify-center mb-4">
             <AlertTriangle size={22} strokeWidth={1.75} className="text-warning" />
           </div>
-          <h2 className="text-lg font-semibold text-ink mb-1">Couldn&apos;t check for updates</h2>
+          <h2 className="text-lg font-semibold text-ink mb-1">
+            {updatesError === OFFLINE_UPDATE_ERROR ? 'Cannot check for updates' : 'Couldn’t check for updates'}
+          </h2>
           <p className="text-xs text-muted max-w-xs leading-relaxed mb-4">
-            The WinGet update scan failed: {updatesError}
+            {updatesError === OFFLINE_UPDATE_ERROR ? OFFLINE_UPDATE_ERROR : `The WinGet update scan failed: ${updatesError}`}
           </p>
           <button
-            onClick={() => void checkUpdates({ force: true })}
+            onClick={() => void checkUpdates({ force: true, notify: true })}
             disabled={checkingUpdates}
             className="
               inline-flex items-center gap-1.5 h-8 px-4 rounded-full text-xs font-semibold
@@ -196,10 +198,12 @@ export default function UpdatesView() {
             <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-warning/10 border border-warning/25">
               <AlertTriangle size={14} className="text-warning flex-shrink-0" />
               <p className="text-xs text-ink/75 flex-1">
-                The last update scan failed ({updatesError}) — this list may be out of date.
+                {updatesError === OFFLINE_UPDATE_ERROR
+                  ? `${OFFLINE_UPDATE_ERROR} — this list may be out of date.`
+                  : `The last update scan failed (${updatesError}) — this list may be out of date.`}
               </p>
               <button
-                onClick={() => void checkUpdates({ force: true })}
+                onClick={() => void checkUpdates({ force: true, notify: true })}
                 disabled={checkingUpdates}
                 className="h-7 px-3.5 rounded-full text-xs font-semibold bg-overlay/[0.06] text-ink/80 border border-overlay/[0.1] hover:bg-overlay/[0.12] hover:text-ink disabled:opacity-50 transition-colors flex-shrink-0"
               >

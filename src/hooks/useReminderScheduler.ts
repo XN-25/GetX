@@ -6,7 +6,7 @@ import {
   requestPermission,
   sendNotification,
 } from '@tauri-apps/plugin-notification';
-import { useInstallStore } from '../store/installStore';
+import { resolveUpdateMode, useInstallStore } from '../store/installStore';
 import type { ReminderSettings } from '../types/catalog';
 
 const ONE_DAY_SECS = 24 * 60 * 60;
@@ -56,19 +56,57 @@ export function useReminderScheduler() {
         let changed = false;
 
         // 1. Update reminder check
-        if (settings.updateReminder !== 'off') {
+        if (settings.updateReminder !== 'off' && useInstallStore.getState().updatePrefs.schedule !== 'manual') {
           const threshold =
             settings.updateReminder === 'weekly' ? SEVEN_DAYS_SECS : ONE_DAY_SECS;
           const elapsed = nowSecs - (settings.lastUpdateNotifiedAt ?? 0);
 
           if (elapsed >= threshold) {
-            await checkUpdates();
-            const updateCount = Object.keys(useInstallStore.getState().updates).length;
-            if (updateCount > 0) {
+            const notifiedBefore = { ...useInstallStore.getState().updatePrefs.notifiedUpdates };
+            await checkUpdates({ notify: true });
+            let current = useInstallStore.getState();
+            for (let waited = 0; current.checkingUpdates && waited < 60_000; waited += 250) {
+              await new Promise(resolve => setTimeout(resolve, 250));
+              current = useInstallStore.getState();
+            }
+            const notifyable = Object.values(current.updates).filter(
+              item => resolveUpdateMode(current.updatePrefs, item.appId) === 'notify'
+            );
+            const newOnes = notifyable.filter(
+              item => current.updatePrefs.notifiedUpdates[item.appId] !== item.availableVersion
+            );
+            const newlyHandled = notifyable.some(
+              item =>
+                notifiedBefore[item.appId] !== item.availableVersion &&
+                current.updatePrefs.notifiedUpdates[item.appId] === item.availableVersion
+            );
+            // Newly detected versions are handled once by this reminder or
+            // the background scanner, including the in-app toast.
+            if (newOnes.length > 0) {
+              const notified = { ...current.updatePrefs.notifiedUpdates };
+              for (const item of notifyable) notified[item.appId] = item.availableVersion;
+              await current.markUpdatesNotified(notified);
+              await current.recordUpdateNotify();
+              const granted = await ensureNotificationPermission();
+              if (granted) {
+                try {
+                  sendNotification({
+                    title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+                    body: `${newOnes.map(item => item.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+                  });
+                } catch {
+                  // Native notification delivery is best-effort.
+                }
+              }
+              current.pushToast({
+                message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
+                type: 'info',
+              });
+            } else if (notifyable.length > 0 && !newlyHandled) {
               const granted = await ensureNotificationPermission();
               if (granted) {
                 sendNotification({
-                  title: `GetX: ${updateCount} app update${updateCount === 1 ? '' : 's'} available`,
+                  title: `GetX: ${notifyable.length} app update${notifyable.length === 1 ? '' : 's'} available`,
                   body: 'Open Updates in GetX to install the latest versions.',
                 });
               }
@@ -123,7 +161,7 @@ export function useReminderScheduler() {
       if (event.payload === 'check_updates') {
         setActiveNav('updates');
         // User-initiated from the tray: bypass the staleness gate.
-        void checkUpdates({ force: true });
+        void checkUpdates({ force: true, notify: true });
       } else if (event.payload === 'safety_scan') {
         setActiveNav('dashboard');
         void runSafetyAudit();
