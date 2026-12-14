@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import { useInstallStore } from './installStore';
 
 export const OFFLINE_UPDATE_ERROR = 'Cannot check for updates: No internet connection';
+let selfUpdateAvailableNotificationInFlight = false;
 
 function isNetworkUnavailable(error: unknown): boolean {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
@@ -27,12 +28,22 @@ async function notifySelfUpdate(title: string, body: string): Promise<void> {
 
 async function notifySelfUpdateAvailable(version: string): Promise<void> {
   const key = 'getx:self-update-notified-version';
+  if (selfUpdateAvailableNotificationInFlight) return;
+  selfUpdateAvailableNotificationInFlight = true;
   try {
     if (localStorage.getItem(key) === version) return;
-    await notifySelfUpdate(`GetX ${version} is available`, 'Open Updates or Settings to download and install.');
+    let granted = await isPermissionGranted();
+    if (!granted) granted = (await requestPermission()) === 'granted';
+    if (!granted) return;
+    await sendNotification({
+      title: `GetX ${version} is available`,
+      body: 'Open Updates or Settings to download and install.',
+    });
     localStorage.setItem(key, version);
   } catch {
     // Storage may be unavailable in a restricted webview; keep the update usable.
+  } finally {
+    selfUpdateAvailableNotificationInFlight = false;
   }
 }
 

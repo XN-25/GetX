@@ -51,6 +51,17 @@ let pendingInstalledScanTimer: ReturnType<typeof setTimeout> | null = null;
 
 const OFFLINE_UPDATE_ERROR = 'Cannot check for updates: No internet connection';
 const OFFLINE_INSTALL_ERROR = 'No internet connection — check your Wi-Fi and try again';
+let updateNotificationInFlight = false;
+
+export function beginUpdateNotification(): boolean {
+  if (updateNotificationInFlight) return false;
+  updateNotificationInFlight = true;
+  return true;
+}
+
+export function endUpdateNotification(): void {
+  updateNotificationInFlight = false;
+}
 
 function isNetworkUnavailable(error: unknown): boolean {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
@@ -1489,29 +1500,37 @@ export const useInstallStore = create<InstallState>((set, get) => {
               prefs.notifiedUpdates[item.appId] !== item.availableVersion
           );
           if (newOnes.length > 0) {
-            const notified = { ...prefs.notifiedUpdates };
-            for (const item of list) {
-              if (resolveUpdateMode(prefs, item.appId) === 'notify') {
-                notified[item.appId] = item.availableVersion;
-              }
-            }
-            await get().markUpdatesNotified(notified);
-            await get().recordUpdateNotify();
             get().pushToast({
               message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
               type: 'info',
             });
-            try {
-              let granted = await isPermissionGranted();
-              if (!granted) granted = (await requestPermission()) === 'granted';
-              if (granted) {
-                await sendNotification({
-                  title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
-                  body: `${newOnes.map(item => item.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
-                });
+            let sent = false;
+            if (beginUpdateNotification()) {
+              try {
+                let granted = await isPermissionGranted();
+                if (!granted) granted = (await requestPermission()) === 'granted';
+                if (granted) {
+                  await sendNotification({
+                    title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+                    body: `${newOnes.map(item => item.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+                  });
+                  sent = true;
+                }
+              } catch {
+                // Notification permission/platform failures do not affect scans.
+              } finally {
+                endUpdateNotification();
               }
-            } catch {
-              // Notification permission/platform failures do not affect scans.
+            }
+            if (sent) {
+              const notified = { ...prefs.notifiedUpdates };
+              for (const item of list) {
+                if (resolveUpdateMode(prefs, item.appId) === 'notify') {
+                  notified[item.appId] = item.availableVersion;
+                }
+              }
+              await get().markUpdatesNotified(notified);
+              await get().recordUpdateNotify();
             }
           }
         }

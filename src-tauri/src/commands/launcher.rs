@@ -52,7 +52,7 @@ pub async fn open_app(
     }
 
     // 2. Check Windows Registry App Paths
-    if let Some(reg_path) = find_in_app_paths(&resolved_launch_exe) {
+    if let Some(reg_path) = find_in_app_paths(&resolved_name, &resolved_launch_exe) {
         return spawn_detached(&reg_path);
     }
 
@@ -62,7 +62,7 @@ pub async fn open_app(
     }
 
     // 3.5. Store "app execution aliases": plain stub .exe files in
-    //      %LOCALAPPDATA%\Microsoft[^A-Za-z0-9_]indowsApps that launch packaged apps.
+    //      %LOCALAPPDATA%\Microsoft\WindowsApps that launch packaged apps.
     if let Some(alias) = find_windowsapps_alias(&resolved_launch_exe) {
         return spawn_detached(&alias);
     }
@@ -96,8 +96,57 @@ fn is_bare_filename(value: &str) -> bool {
         && Path::new(value).file_name() == Some(OsStr::new(value))
 }
 
+fn strip_trailing_version_arch_suffix(name: &str) -> String {
+    fn is_version_suffix(value: &str) -> bool {
+        let version = value
+            .strip_prefix('v')
+            .or_else(|| value.strip_prefix('V'))
+            .unwrap_or(value);
+        version.chars().any(|c| c.is_ascii_digit())
+            && version
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+    }
+
+    fn is_arch_suffix(value: &str) -> bool {
+        let normalized: String = value
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect();
+        matches!(
+            normalized.as_str(),
+            "x64" | "x86" | "amd64" | "arm64" | "arm32" | "aarch64" | "32bit" | "64bit"
+        )
+    }
+
+    let mut base = name.trim().to_string();
+    loop {
+        let trimmed = base.trim_end();
+        if trimmed.ends_with(')') {
+            if let Some(open) = trimmed.rfind('(') {
+                let suffix = trimmed[open + 1..trimmed.len() - 1].trim();
+                if is_arch_suffix(suffix) || is_version_suffix(suffix) {
+                    base = trimmed[..open].trim_end().to_string();
+                    continue;
+                }
+            }
+        }
+
+        let Some((prefix, suffix)) = trimmed.rsplit_once(char::is_whitespace) else {
+            break;
+        };
+        if is_version_suffix(suffix) {
+            base = prefix.trim_end().to_string();
+            continue;
+        }
+        break;
+    }
+    base
+}
+
 /// Store app execution aliases live as stub executables in
-/// `%LOCALAPPDATA%\Microsoft[^A-Za-z0-9_]indowsApps` and launch the packaged app when run.
+/// `%LOCALAPPDATA%\Microsoft\WindowsApps` and launch the packaged app when run.
 fn find_windowsapps_alias(exe_name: &str) -> Option<PathBuf> {
     if !exe_name.to_ascii_lowercase().ends_with(".exe") {
         return None;
@@ -124,25 +173,21 @@ async fn find_packaged_app_aumid(
 ) -> Option<String> {
     let escaped_name = name.replace(char::from(39), "''");
     let mut package_prefixes = Vec::new();
+    if let Some(identifier) = winget_id.filter(|identifier| identifier.contains('.')) {
+        let prefix = identifier.split('_').next().unwrap_or(identifier);
+        if !prefix.is_empty() {
+            package_prefixes.push(prefix.to_string());
+        }
+    }
     let mut tokens = name
         .split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .map(str::to_string)
         .collect::<Vec<_>>();
-    for identifier in winget_id.into_iter().chain(app_id) {
-        if identifier.contains('.') {
-            let prefix = identifier.split('_').next().unwrap_or(identifier);
-            if !prefix.is_empty() {
-                package_prefixes.push(prefix.to_string());
-            }
-        }
-        tokens.extend(
-            identifier
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|token| !token.is_empty())
-                .map(str::to_string),
-        );
-    }
+    tokens.retain(|token| {
+        token.len() >= 2 && !token.chars().all(|c| c.is_ascii_digit())
+    });
+    let _ = app_id;
     let mut seen_prefixes = std::collections::HashSet::new();
     package_prefixes.retain(|prefix| seen_prefixes.insert(prefix.to_lowercase()));
     let escaped_prefixes = package_prefixes
@@ -159,38 +204,37 @@ async fn find_packaged_app_aumid(
         .join(",");
     let script = format!(
         "$n='{escaped_name}'; $prefixes=@({escaped_prefixes}); $tokens=@({escaped_tokens}); \
-         $stop=@('microsoft','windows','app','apps','desktop','for','the','pro','free','inc','corp'); \
+         $stop=@('google','microsoft','windows','adobe','apple','openai','app','apps','desktop','web','for','the','pro','free'); \
          $apps = @(Get-StartApps | Where-Object {{ $_.AppID -like '*!*' }}); \
-         $m = $apps | Where-Object {{ $_.Name -ieq $n }} | Select-Object -First 1; \
-         if (-not $m -and $prefixes.Count -gt 0) {{ \
-           $m = $apps | Where-Object {{ \
-             $package = ([string]$_.AppID -split '!')[0] -split '_'; $base = $package[0]; \
-             $prefixes -contains $base \
-           }} | Sort-Object {{ ([string]$_.Name).Length }} | Select-Object -First 1; \
-         }} \
-         $stripVendor = {{ param([string]$value) $value -replace '^(?i:microsoft|google|adobe)[ ]+', '' }}; \
-         $targetName = (& $stripVendor $n).Trim(); \
-         if (-not $m -and $targetName) {{ \
-           $m = $apps | Where-Object {{ \
-             $candidateName = (& $stripVendor ([string]$_.Name)).Trim(); \
-             $candidateName -ieq $targetName -or $candidateName -match ('(?i)(^|[^A-Za-z0-9_])' + [regex]::Escape($targetName) + '($|[^A-Za-z0-9_])') \
-           }} | Sort-Object {{ [Math]::Abs((& $stripVendor ([string]$_.Name)).Trim().Length - $targetName.Length) }} | Select-Object -First 1; \
-         }} \
-         if (-not $m) {{ \
-           $ranked = foreach ($candidate in $apps) {{ \
-             $candidateName = (& $stripVendor ([string]$candidate.Name)).Trim(); \
-             $candidateText = [string]$candidate.Name + ' ' + [string]$candidate.AppID; $score = 0; \
+         $stripVendor = {{ param([string]$value) $value -replace '^(?i:(google|microsoft|adobe|openai|apple))[ ]+', '' }}; \
+         $normalize = {{ param([string]$value) [regex]::Replace($value.ToLowerInvariant(), '[^a-z0-9]', '') }}; \
+         $targetName = (& $stripVendor $n).Trim(); $targetNorm = & $normalize $n; \
+         $targetStrippedNorm = & $normalize $targetName; \
+         $ranked = foreach ($candidate in $apps) {{ \
+           $candidateName = [string]$candidate.Name; $candidateAppId = [string]$candidate.AppID; \
+           $candidateNorm = & $normalize $candidateName; \
+           $candidateStripped = (& $stripVendor $candidateName).Trim(); \
+           $candidateStrippedNorm = & $normalize $candidateStripped; \
+           $package = ($candidateAppId -split '!')[0]; $packageMatch = $false; \
+           foreach ($prefix in $prefixes) {{ if ($package -ieq $prefix -or $package.StartsWith($prefix + '_', [StringComparison]::OrdinalIgnoreCase)) {{ $packageMatch = $true }} }}; \
+           $rank = 0; $score = 0; \
+           if ($packageMatch) {{ $rank = 4 }} \
+           elseif ($candidateName -ieq $n -or ($targetNorm -and $candidateNorm -eq $targetNorm)) {{ $rank = 3 }} \
+           elseif ($targetStrippedNorm -and $candidateStrippedNorm -eq $targetStrippedNorm) {{ $rank = 2 }} \
+           else {{ \
+             $candidatePackage = ($candidateAppId -split '_')[0]; \
+             $candidateText = $candidateName + ' ' + $candidatePackage; \
              foreach ($token in $tokens) {{ \
                if ($token.Length -gt 0 -and $stop -notcontains $token.ToLowerInvariant() -and \
                    $candidateText -match ('(?i)(^|[^A-Za-z0-9_])' + [regex]::Escape($token) + '($|[^A-Za-z0-9_])')) {{ $score++ }} \
-             }} \
-             if ($score -gt 0) {{ [pscustomobject]@{{ App=$candidate; Score=$score; \
-               Distance=[Math]::Abs($candidateName.Length - $targetName.Length); Length=$candidateName.Length }} }} \
+             }}; \
+             if ($score -gt 0) {{ $rank = 1 }} \
            }}; \
-           $best = $ranked | Sort-Object -Property @{{Expression='Score';Descending=$true}}, @{{Expression='Distance';Descending=$false}}, @{{Expression='Length';Descending=$false}} | Select-Object -First 1; \
-           if ($best) {{ $m = $best.App }} \
-         }} \
-         if ($m) {{ $m.AppID }}"
+           if ($rank -gt 0) {{ [pscustomobject]@{{ App=$candidate; Rank=$rank; Score=$score; \
+             Distance=[Math]::Abs($candidateStrippedNorm.Length - $targetStrippedNorm.Length); Length=$candidateStrippedNorm.Length }} }} \
+         }}; \
+         $best = $ranked | Sort-Object -Property @{{Expression='Rank';Descending=$true}}, @{{Expression='Score';Descending=$true}}, @{{Expression='Distance';Descending=$false}}, @{{Expression='Length';Descending=$false}} | Select-Object -First 1; \
+         if ($best) {{ $best.App.AppID }}"
     );
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -265,7 +309,7 @@ pub async fn get_installed_app_icon(
 
     // 2. Registry App Paths
     if target_exe.is_none() {
-        target_exe = find_in_app_paths(&resolved_launch_exe);
+        target_exe = find_in_app_paths(&resolved_name, &resolved_launch_exe);
     }
 
     // 3. Start Menu (.exe or .lnk resolved via WScript.Shell)
@@ -424,21 +468,30 @@ fn spawn_detached(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find_in_app_paths(launch_exe: &str) -> Option<PathBuf> {
-    let subkey_paths = [
-        format!(r"SOFTWARE\Microsoft[^A-Za-z0-9_]indows\CurrentVersion\App Paths\{launch_exe}"),
-        format!(r"SOFTWARE[^A-Za-z0-9_]OW6432Node\Microsoft[^A-Za-z0-9_]indows\CurrentVersion\App Paths\{launch_exe}"),
-    ];
+fn find_in_app_paths(app_name: &str, launch_exe: &str) -> Option<PathBuf> {
+    let base_name = strip_trailing_version_arch_suffix(app_name);
+    let base_exe = format!("{base_name}.exe");
+    let mut exe_names = vec![launch_exe.to_string()];
+    if !base_exe.eq_ignore_ascii_case(launch_exe) {
+        exe_names.push(base_exe);
+    }
 
-    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
-        let hive = RegKey::predef(root);
-        for subkey in &subkey_paths {
-            if let Ok(key) = hive.open_subkey(subkey) {
-                if let Ok(val) = key.get_value::<String, _>("") {
-                    let cleaned = val.trim().trim_matches('"');
-                    let candidate = PathBuf::from(cleaned);
-                    if candidate.is_file() {
-                        return Some(candidate);
+    for exe_name in exe_names {
+        let subkey_paths = [
+            format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"),
+            format!(r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"),
+        ];
+
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let hive = RegKey::predef(root);
+            for subkey in &subkey_paths {
+                if let Ok(key) = hive.open_subkey(subkey) {
+                    if let Ok(val) = key.get_value::<String, _>("") {
+                        let cleaned = val.trim().trim_matches('"');
+                        let candidate = PathBuf::from(cleaned);
+                        if candidate.is_file() {
+                            return Some(candidate);
+                        }
                     }
                 }
             }
@@ -468,12 +521,19 @@ fn find_in_start_menu(app_name: &str, launch_exe: &str) -> Option<PathBuf> {
         );
     }
 
-    let target_lnk = format!("{app_name}.lnk").to_lowercase();
-    let target_exe = launch_exe.to_lowercase();
+    let base_name = strip_trailing_version_arch_suffix(app_name);
+    let targets = [
+        (format!("{app_name}.lnk"), launch_exe.to_string()),
+        (format!("{base_name}.lnk"), format!("{base_name}.exe")),
+    ];
 
-    for root in roots {
-        if let Some(found) = search_start_menu_dir(&root, &target_lnk, &target_exe, 3) {
-            return Some(found);
+    for (target_lnk, target_exe) in targets {
+        let target_lnk = target_lnk.to_lowercase();
+        let target_exe = target_exe.to_lowercase();
+        for root in &roots {
+            if let Some(found) = search_start_menu_dir(root, &target_lnk, &target_exe, 3) {
+                return Some(found);
+            }
         }
     }
     None

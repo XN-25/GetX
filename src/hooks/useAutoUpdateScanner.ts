@@ -5,7 +5,13 @@ import {
   sendNotification,
 } from '@tauri-apps/plugin-notification';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { resolveUpdateMode, useInstallStore, type BatchSummary } from '../store/installStore';
+import {
+  beginUpdateNotification,
+  endUpdateNotification,
+  resolveUpdateMode,
+  useInstallStore,
+  type BatchSummary,
+} from '../store/installStore';
 import type { AppUpdateInfo } from '../types/catalog';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -146,24 +152,30 @@ export function useAutoUpdateScanner() {
           notificationPrefs.notifiedUpdates[item.appId] !== item.availableVersion
       );
       if (newOnes.length > 0 && notifyDue) {
-        const notified: Record<string, string> = {};
-        for (const item of updateList) {
-          if (modeOf(item) === 'notify') notified[item.appId] = item.availableVersion;
-        }
-        // Reserve these versions before requesting permission so the reminder
-        // hook cannot race this scan and emit a duplicate notification.
-        await after.markUpdatesNotified(notified);
-        await after.recordUpdateNotify();
-        const granted = await ensureNotificationPermission();
-        if (granted) {
+        let sent = false;
+        if (beginUpdateNotification()) {
           try {
-            await sendNotification({
-              title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
-              body: `${newOnes.map(i => i.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
-            });
+            const granted = await ensureNotificationPermission();
+            if (granted) {
+              await sendNotification({
+                title: `GetX: ${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available`,
+                body: `${newOnes.map(i => i.name).slice(0, 3).join(', ')}${newOnes.length > 3 ? '…' : ''} — open Updates to install.`,
+              });
+              sent = true;
+            }
           } catch {
             // Notification delivery is best-effort.
+          } finally {
+            endUpdateNotification();
           }
+        }
+        if (sent) {
+          const notified: Record<string, string> = {};
+          for (const item of updateList) {
+            if (modeOf(item) === 'notify') notified[item.appId] = item.availableVersion;
+          }
+          await after.markUpdatesNotified(notified);
+          await after.recordUpdateNotify();
         }
         after.pushToast({
           message: `${newOnes.length} app update${newOnes.length === 1 ? '' : 's'} available.`,
@@ -171,26 +183,7 @@ export function useAutoUpdateScanner() {
         });
       }
 
-      // 2. Mark only the updates covered by a notification as notified, and
-      //    prune stale entries. "Never update" apps are not recorded, so
-      //    switching them to Notify later surfaces the pending version
-      //    instead of silently suppressing it. Auto-updated apps are tracked
-      //    separately via autoUpdateAttempts; notifiedUpdates does not gate
-      //    auto-updating. When the throttle skipped the notification, the
-      //    versions stay unmarked so the due scan still surfaces them.
-      const notified: Record<string, string> = notifyDue
-        ? {}
-        : { ...notificationPrefs.notifiedUpdates };
-      if (notifyDue) {
-        for (const item of updateList) {
-          const mode = modeOf(item);
-          if (mode === 'notify') {
-            notified[item.appId] = item.availableVersion;
-          }
-        }
-      }
-
-      // 3. Auto-update only apps whose resolved mode is autoUpdate, and only
+      // 2. Auto-update only apps whose resolved mode is autoUpdate, and only
       //    versions that have not already exhausted their retry budget.
       const candidates: AppUpdateInfo[] = updateList.filter(item => {
         if (resolveUpdateMode(after.updatePrefs, item.appId) !== 'autoUpdate') return false;
@@ -202,7 +195,6 @@ export function useAutoUpdateScanner() {
         versions[item.appId] = item.availableVersion;
       }
 
-      await after.markUpdatesNotified(notified);
       await after.recordAutoScan();
 
       if (candidates.length > 0) {
@@ -267,7 +259,7 @@ export function useAutoUpdateScanner() {
       const granted = await ensureNotificationPermission();
       if (granted) {
         try {
-          sendNotification({
+          await sendNotification({
             title: 'GetX auto-update finished',
             body: parts.join(', ') + '.',
           });

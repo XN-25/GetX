@@ -3,6 +3,39 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { RotateCcw, X } from 'lucide-react';
 import { useInstallStore } from '../store/installStore';
 
+function normalizedInstalledName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/^(microsoft|google|adobe|openai)[\s._-]+/, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function getButtonPhase(
+  state: ReturnType<typeof useInstallStore.getState>,
+  appId: string
+) {
+  const phase = state.phases[appId] ?? 'idle';
+  if (phase === 'queued' || phase === 'downloading' || phase === 'verifying' || phase === 'installing') {
+    return phase;
+  }
+
+  const app = state.mergedCatalog.find(item => item.id === appId);
+  if (!app) return phase;
+
+  const nameKey = normalizedInstalledName(app.name);
+  const nameIsUnique =
+    nameKey !== '' &&
+    state.mergedCatalog.filter(item => normalizedInstalledName(item.name) === nameKey).length === 1;
+  const isInstalled = Object.values(state.installedApps).some(installed =>
+    installed.appId === appId ||
+    installed.catalogId === appId ||
+    Boolean(app.wingetId && installed.id.toLowerCase() === app.wingetId.toLowerCase()) ||
+    (nameIsUnique && normalizedInstalledName(installed.name) === nameKey)
+  );
+
+  return isInstalled ? 'done' : phase;
+}
+
 interface GetButtonProps {
   appId: string;
   size?: 'sm' | 'md';
@@ -52,7 +85,7 @@ function ProgressRing({ progress, size }: { progress: number; size: 'sm' | 'md' 
 }
 
 export default function GetButton({ appId, size = 'md', wingetName, wingetSource }: GetButtonProps) {
-  const phase = useInstallStore(s => s.phases[appId] ?? 'idle');
+  const phase = useInstallStore(s => getButtonPhase(s, appId));
   const progress = useInstallStore(s => s.progress[appId] ?? 0);
   const startInstall = useInstallStore(s => s.startInstall);
   const startWingetInstall = useInstallStore(s => s.startWingetInstall);
